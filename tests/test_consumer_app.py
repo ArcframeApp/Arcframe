@@ -23,7 +23,7 @@ def exercise(case, directory):
     from PyQt5.QtCore import QMimeData, QPoint, QPointF, QTimer, Qt, QUrl
     from PyQt5.QtGui import QDragEnterEvent, QDragMoveEvent, QDropEvent
     from PyQt5.QtTest import QTest
-    from PyQt5.QtWidgets import QApplication
+    from PyQt5.QtWidgets import QApplication, QTabBar
 
     source, audio = directory / "无声视频.mp4", directory / "配乐.wav"
     output = directory / ("output-" + case)
@@ -66,8 +66,9 @@ def exercise(case, directory):
             inspection = {"atmos": kind == "atmos_stereo_downmix", "hires_delivery": has_sound,
                           "native_hires": bool(has_sound and kind is None), "master_kind": kind,
                           "audio_tracks": 2 if kind == "atmos_stereo_downmix" else int(has_sound)}
-            report = {"media": {"dv_profile": 8, "dv_compatibility": 4, "width": 96,
-                                "height": 64, "fps": saved_rate}, "export": {"consumer_audio": inspection}}
+            report = {"media": {"dv_profile": 8, "dv_compatibility": 4, "width": self.cfg["width"],
+                                "height": self.cfg["height"], "fps": saved_rate},
+                      "export": {"consumer_audio": inspection}}
             result.touch()
             Path(str(result) + ".quality.json").write_text(json.dumps(report), encoding="utf-8")
             return result
@@ -84,15 +85,79 @@ def exercise(case, directory):
         QApplication.sendEvent(window, release)
         return release.isAccepted()
 
+    def select(control, value):
+        index = control.findData(value)
+        assert index >= 0, value
+        control.setCurrentIndex(index)
+        assert control.currentData() == value
+
+    def ready(window, path):
+        wait_for(lambda: window.probe is None and window.video_path and Path(window.video_path) == path)
+        assert window.worker is None and not calls and not list(output.glob("*.mp4"))
+        assert window.export_button.isVisible() and window.export_button.isEnabled()
+
+    def enter_number(field, text):
+        field.setFocus()
+        field.selectAll()
+        QTest.keyClicks(field, text.replace(".", field.locale().decimalPoint()))
+        field.interpretText()
+
     def scenario(w):
         assert w.isVisible() and w.isMaximized() and not w.isFullScreen()
         assert not w.windowFlags() & Qt.FramelessWindowHint and not w.grab().isNull()
-        if case == "picker":
-            w.mode.setFocus()
-            QTest.keyClick(w.mode, Qt.Key_Right)
-            assert w.mode.currentData() is True and "Atmos" in w.detail.text()
-            QTest.keyClick(w.mode, Qt.Key_Left)
-            assert w.mode.currentData() is False
+        assert not w.findChildren(QTabBar)
+        controls = (w.preset, w.resolution, w.fps, w.sr, w.audio_mode)
+        defaults = ("master", "8k", "120", "auto", "atmos_auto")
+        assert tuple(control.currentData() for control in controls) == defaults
+        assert w.preset.isVisible() and w.preset.parentWidget().rect().contains(w.preset.geometry())
+        expected = source
+        if case != "custom":
+            assert not w.export_button.isEnabled()
+            select(w.preset, "submission")
+        if case == "custom":
+            # The shell/command-line entry also imports without kicking off an export.
+            ready(w, source)
+            expected = directory / "替换视频.mp4"
+            shutil.copyfile(source, expected)
+            assert drop(w, [expected])
+            ready(w, expected)
+            QTest.mouseClick(w.export_button, Qt.LeftButton)
+            wait_for(lambda: w.worker is None)
+            assert w.error_text and not calls and Path(w.video_path) == expected
+            assert w.audio_mode.currentData() == "atmos_auto"
+
+            for field, value in ((w.fps, "48"), (w.audio_mode, "none")):
+                select(w.preset, "submission")
+                select(field, value)
+                assert w.preset.currentData() == "custom"
+                assert w.fps.findData("submission") < 0 and w.audio_mode.findData("submission") < 0
+                select(w.preset, "master")
+                assert tuple(control.currentData() for control in controls) == defaults
+
+            select(w.audio_mode, "none")
+            select(w.fps, "custom")
+            enter_number(w.custom_fps, "240")
+            assert "像素速率" in w.problem
+            QTest.mouseClick(w.export_button, Qt.LeftButton)
+            assert w.worker is None and not calls and Path(w.video_path) == expected
+            select(w.resolution, "custom")
+            enter_number(w.pixel_width, "1344")
+            enter_number(w.pixel_height, "756")
+            enter_number(w.custom_fps, "47.625")
+            assert not w.problem and w.desktop_options()["resolution"] == "1344x756"
+            assert w.desktop_options()["fps"] == "47.625"
+
+            select(w.resolution, "720p")
+            select(w.fps, "60")
+            select(w.sr, "off")
+            select(w.audio_mode, "aac")
+            assert w.bitrate.isVisible()
+            select(w.bitrate, 192)
+            with patch.object(ui.QFileDialog, "getOpenFileName", return_value=(str(audio), "")):
+                QTest.mouseClick(w.add_sound, Qt.LeftButton)
+            wait_for(lambda: w.probe is None and w.soundtrack and Path(w.soundtrack) == audio)
+            assert w.preset.currentData() == "custom"
+        elif case == "picker":
             mixed = QMimeData()
             mixed.setUrls([QUrl.fromLocalFile(str(source)), QUrl("https://example.invalid/video.mp4")])
             release = QDropEvent(QPointF(20, 20), Qt.CopyAction, mixed, Qt.LeftButton, Qt.NoModifier)
@@ -104,28 +169,46 @@ def exercise(case, directory):
             assert drop(w, [audio, source])
         elif case == "audio_first":
             assert drop(w, [audio])
-            wait_for(lambda: w.worker is None and w.soundtrack and Path(w.soundtrack) == audio)
-            assert not calls and audio.name in w.message.text()
+            wait_for(lambda: w.probe is None and w.soundtrack and Path(w.soundtrack) == audio)
+            assert not calls and not w.export_button.isEnabled()
             assert drop(w, [source])
         else:
             with patch.object(ui.QFileDialog, "getOpenFileName", return_value=(str(audio), "")):
                 QTest.mouseClick(w.add_sound, Qt.LeftButton)
-            assert Path(w.soundtrack) == audio and not calls
+            wait_for(lambda: w.probe is None and w.soundtrack and Path(w.soundtrack) == audio)
+            assert not calls
             if case == "native":
                 assert "移除" in w.add_sound.text()
                 assert drop(w, [source, source])
-                wait_for(lambda: w.worker is None)
-                assert "两个视频" in w.message.text() and Path(w.soundtrack) == audio and not calls
+                wait_for(lambda: w.probe is None)
+                assert "两个视频" in w.error_text and Path(w.soundtrack) == audio and not calls
                 QTest.mouseClick(w.add_sound, Qt.LeftButton)
                 assert not w.soundtrack and "添加" in w.add_sound.text()
                 with patch.object(ui.QFileDialog, "getOpenFileName", return_value=(str(audio), "")):
                     QTest.mouseClick(w.add_sound, Qt.LeftButton)
+                wait_for(lambda: w.probe is None and w.soundtrack)
             assert drop(w, [source])
 
+        ready(w, expected)
+        QTest.mouseClick(w.export_button, Qt.LeftButton)
         wait_for(lambda: entered.is_set() and w.bar.value() == 27)
-        assert len(calls) == 1 and calls[0]["bili_one_click"] and Path(calls[0]["video"]) == source
-        assert (not calls[0]["audio"]) if case == "picker" else Path(calls[0]["audio"]) == audio
-        assert w.stop.isVisible() and not w.primary.isVisible() and not w.change_folder.isVisible()
+        assert len(calls) == 1 and Path(calls[0]["video"]) == expected
+        cfg = calls[0]
+        if case == "custom":
+            assert (cfg["width"], cfg["height"], cfg["target_fps"]) == (1280, 720, "60")
+            assert cfg["audio_mode"] == "aac" and not cfg["require_atmos"]
+            assert cfg["audio_bitrate_kbps"] == 192 and Path(cfg["audio"]) == audio
+            assert cfg["picture_plan"].get("sr_method") != "realesrgan_x4plus"
+            assert not cfg["bili_one_click"]
+        else:
+            assert cfg["bili_one_click"]
+            if case == "picker":
+                assert not cfg["audio"]
+            else:
+                assert Path(cfg["audio"]) == audio
+        assert w.stop.isVisible()
+        for control in (*controls, w.bitrate, w.primary, w.add_sound, w.change_folder, w.export_button):
+            assert not control.isVisible() or not control.isEnabled()
         assert not drop(w, [source]) and len(calls) == 1, "busy window started a duplicate export"
         if case == "cancel_retry":
             w.set_progress(89)
@@ -133,9 +216,13 @@ def exercise(case, directory):
             wait_for(lambda: w.worker is None)
             assert w.exported is None and not list(output.glob("*.mp4"))
             assert w.primary.isVisible() and not w.bar.isVisible()
-            assert drop(w, [source])
+            assert Path(w.video_path) == source and Path(w.soundtrack) == audio
+            assert w.export_button.isEnabled() and w.preset.currentData() == "submission"
+            gate.clear()
+            QTest.mouseClick(w.export_button, Qt.LeftButton)
             w.set_progress(5)
             assert w.bar.value() == 5
+            wait_for(lambda: len(calls) == 2)
         gate.set()
         wait_for(lambda: w.worker is None and w.exported is not None)
         assert w.exported.parent == output and w.exported.exists()
@@ -156,6 +243,7 @@ def exercise(case, directory):
             QApplication.processEvents()
             viewport = w.centralWidget()
             assert viewport.widget().width() == viewport.viewport().width()
+            assert w.preset.parentWidget().rect().contains(w.preset.geometry())
             assert w.message.toolTip() == long_name and w.message.text().endswith(".mp4")
             assert "…" in w.message.text()
         elif case == "audio_first":
@@ -164,7 +252,8 @@ def exercise(case, directory):
             assert "AI 重制" in w.detail.text() and "已校验 Atmos" not in w.detail.text()
         elif case == "native":
             assert "保留无损母版" in w.detail.text()
-        assert "转码" in w.detail.text()
+        if case != "custom":
+            assert "转码" in w.detail.text()
 
     class Window(ui.SubmissionWindow):
         def __init__(self, *args):
@@ -179,13 +268,21 @@ def exercise(case, directory):
                 failure.append(traceback.format_exc())
             finally:
                 gate.set()
+                if self.probe:
+                    self.probe.cancel_event.set()
+                    wait_for(lambda: self.probe is None)
                 if self.worker:
                     self.worker.cancel()
                     wait_for(lambda: self.worker is None)
                 self.close()
 
-    with patch.object(ui, "SubmissionWindow", Window), patch.object(ui, "Pipeline", GatePipeline):
-        result = ui.main(["--output-dir", str(output)])
+    args = ["--output-dir", str(output)]
+    if case == "custom":
+        args.append(str(source))
+    with (patch.object(ui, "SubmissionWindow", Window), patch.object(ui, "Pipeline", GatePipeline),
+          patch.object(ui, "active_profile", return_value=None),
+          patch.dict(os.environ, DOLBY_DEE_PATH="", DOLBY_DEE_PROFILE="")):
+        result = ui.main(args)
     if failure:
         raise AssertionError(failure[0])
     return result
@@ -207,7 +304,7 @@ class ConsumerInteractionTests(unittest.TestCase):
             wav.writeframes(bytes(48000 * 6))
 
     def test_startup_import_busy_and_result(self):
-        for case in ("picker", "drop_pair", "audio_first", "native", "cancel_retry"):
+        for case in ("picker", "drop_pair", "audio_first", "native", "cancel_retry", "custom"):
             with self.subTest(case=case):
                 completed = subprocess.run([sys.executable, __file__, case, str(self.folder)], cwd=ROOT,
                                            env=dict(os.environ, QT_QPA_PLATFORM="offscreen", PYTHONUTF8="1"),

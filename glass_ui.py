@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 from PyQt5.QtCore import QEvent, QEasingCurve, QPoint, QRectF, QSize, Qt, QVariantAnimation
 from PyQt5.QtGui import QColor, QFontMetrics, QIcon, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
-from PyQt5.QtWidgets import QApplication, QPushButton, QTabBar, QWidget
+from PyQt5.QtWidgets import QApplication, QComboBox, QPushButton, QWidget
 
 
 def _motion_enabled():
@@ -331,39 +331,38 @@ class GlassStage(QWidget):
             _stroke(p, _path(bounds.adjusted(3, 3, -3, -3), 10), QColor(240, 255, 244, round(240 * self.drag.amount)), 2.2)
 
 
-class OpticalTabs(QTabBar):
+class ExportChoice(QComboBox):
+    """Keep native popup and keyboard behavior, without changing values on scroll."""
+
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setExpanding(True)
-        self.setDrawBase(False)
-        self.setCursor(Qt.PointingHandCursor)
-        self.slide = _Motion(self, 360, easing=QEasingCurve.OutBack)
-        self.currentChanged.connect(lambda index: self.slide.go(float(max(index, 0))))
+        self.setFocusPolicy(Qt.StrongFocus)
+        self.arrow = _Motion(self, 160)
 
-    def tabSizeHint(self, index):
-        return QSize(92 if index == 0 else 145, 40)
+    def wheelEvent(self, event):
+        event.ignore()
+
+    def showPopup(self):
+        self.arrow.go(1)
+        super().showPopup()
+
+    def hidePopup(self):
+        self.arrow.go(0)
+        super().hidePopup()
 
     def paintEvent(self, event):
-        if not self.count():
-            return
-        p = QPainter(self)
-        p.setFont(self.font())
-        p.setRenderHint(QPainter.Antialiasing)
-        track = QRectF(self.rect()).adjusted(1, 1, -1, -1)
-        p.fillPath(_path(track, 15), QColor("#e4e3dc"))
-        a, b = QRectF(self.tabRect(0)), QRectF(self.tabRect(self.count() - 1))
-        t = self.slide.amount
-        l = a.left() + (b.left() - a.left()) * t
-        width = a.width() + (b.width() - a.width()) * t
-        thumb = QRectF(l + 4, track.top() + 3, width - 8, track.height() - 6)
-        p.fillPath(_path(thumb.translated(0, .8), 11), QColor(41, 46, 34, 65))
-        p.fillPath(_path(thumb, 11), QColor("#fffef8"))
-        _stroke(p, _path(thumb, 11), QColor(255, 255, 254, 240), 1)
-        for i in range(self.count()):
-            p.setPen(QColor("#20231f" if i == self.currentIndex() else "#565951"))
-            p.drawText(self.tabRect(i), Qt.AlignCenter, self.tabText(i))
-        if self.hasFocus():
-            _stroke(p, _path(track, 15), QColor("#627e6b"), 1.5)
+        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.translate(self.width() - 16, self.height() / 2)
+        painter.rotate(self.arrow.amount * 180)
+        ink = QColor("#465749" if self.isEnabled() else "#a2a99f")
+        painter.setPen(QPen(ink, 1.6, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        path = QPainterPath()
+        path.moveTo(-4, -1.8)
+        path.lineTo(0, 2)
+        path.lineTo(4, -1.8)
+        painter.drawPath(path)
 
 
 class GlassButton(QPushButton):
@@ -408,9 +407,9 @@ class GlassButton(QPushButton):
         shape = _path(bounds, min(bounds.height() / 2, 16 if self._primary else 9))
         if self._primary:
             fill = QColor.fromRgbF(.11 + .07 * hover, .14 + .06 * hover, .13 + .06 * hover)
-            p.fillPath(shape, fill)
+            p.fillPath(shape, fill if self.isEnabled() else QColor("#e0e2d9"))
             _stroke(p, shape, QColor(255, 255, 255, 105), .9)
-            ink = QColor("#fffcf6")
+            ink = QColor("#fffcf6" if self.isEnabled() else "#697369")
         else:
             if docked:
                 p.fillPath(shape, QColor(255, 255, 252, round(118 + 80 * hover)))
@@ -419,7 +418,7 @@ class GlassButton(QPushButton):
             ink = QColor("#303b33")
         if self.hasFocus():
             _stroke(p, _path(bounds.adjusted(-1, -1, 1, 1), 15 if self._primary else 10), QColor("#4e745d"), 1.5)
-        if not self.isEnabled():
+        if not self.isEnabled() and not self._primary:
             p.setOpacity(.50)
         icon = self.icon()
         metrics = self.fontMetrics()

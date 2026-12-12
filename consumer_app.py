@@ -1,6 +1,7 @@
-"""Desktop entry point for creating a Bilibili submission from a video."""
+"""Import media, review the output settings and explicitly start a desktop export."""
 import argparse
 from contextlib import ExitStack
+from fractions import Fraction
 import json
 import os
 import sys
@@ -9,17 +10,19 @@ import threading
 import time
 from pathlib import Path
 
-from PyQt5.QtCore import Qt, QProcess, QSettings, QStandardPaths, QThread, QTimer, QUrl, pyqtSignal
+from PyQt5.QtCore import Qt, QProcess, QSettings, QSignalBlocker, QStandardPaths, QThread, QTimer, QUrl, pyqtSignal
 from PyQt5.QtGui import QDesktopServices, QFont, QImage, QKeySequence
-from PyQt5.QtWidgets import (QApplication, QBoxLayout, QFileDialog, QFrame, QHBoxLayout,
+from PyQt5.QtWidgets import (QApplication, QBoxLayout, QDoubleSpinBox, QFileDialog,
+                             QFrame, QGridLayout, QHBoxLayout, QSpinBox,
                              QLabel, QMainWindow, QProgressBar, QScrollArea, QShortcut, QSizePolicy,
                              QVBoxLayout, QWidget)
 
-from glass_ui import GlassButton, GlassStage, OpticalTabs, action_icon
+from glass_ui import ExportChoice, GlassButton, GlassStage, action_icon
 from app_identity import configure_application
 from bili_archive import prepared_inputs
-from consumer_picture import make_job
-from pipeline import Pipeline, PipelineCancelled, find_tool
+from consumer_audio import master_audio_plan
+from consumer_picture import make_desktop_job, make_job, plan_picture
+from pipeline import AUDIO_BITRATES_KBPS, Pipeline, PipelineCancelled, find_tool
 from quality import inspect_audio, inspect_media, QualityError
 from remote_worker.client import active_profile
 
@@ -32,11 +35,11 @@ def idle_location():
     return f"由已配对的工作站 {profile['host']} 制作，完成后自动取回。" if profile else "在本机制作，完成后可直接打开成片。"
 
 
-def choose_inputs(paths, soundtrack=None, cancel=None):
+def choose_inputs(paths, cancel=None):
     if not 1 <= len(paths) <= 2:
         raise ValueError("每次请拖入一个视频。若有单独音轨，可与视频一起拖入。")
-    video = info = None
-    audio = str(soundtrack or "")
+    video = info = audio_info = None
+    audio = ""
     for path in paths:
         if not Path(path).is_file():
             raise ValueError(f"找不到文件：{Path(path).name}")
@@ -46,7 +49,7 @@ def choose_inputs(paths, soundtrack=None, cancel=None):
             if cancel and cancel.is_set():
                 raise PipelineCancelled("已取消") from original
             try:
-                inspect_audio(path, ffprobe=find_tool("ffprobe"), cancel_event=cancel)
+                audio_info = inspect_audio(path, ffprobe=find_tool("ffprobe"), cancel_event=cancel)
             except QualityError:
                 raise ValueError(f"无法读取《{Path(path).name}》，请重新选择原始媒体文件。") from original
             if audio:
@@ -56,12 +59,12 @@ def choose_inputs(paths, soundtrack=None, cancel=None):
             if video:
                 raise ValueError("已选两个视频。若要使用另一个视频里的声音，先点“添加独立音轨”。")
             video, info = str(path), current
-    return video, audio, info
+    return video, audio, info, audio_info
 
 
-def next_output(folder, video, master=False):
+def next_output(folder, video, master=False, *, title=None):
     stem = Path(video).stem
-    title = "8K120_双杜比母版" if master else "B站投稿"
+    title = title or ("8K120_双杜比母版" if master else "B站投稿")
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     index = 1
@@ -73,19 +76,47 @@ def next_output(folder, video, master=False):
         index += 1
 
 
+class InputProbe(QThread):
+    """Read the source once, keeping extracted ZIP files alive while selected."""
+
+    def __init__(self, paths, parent, *, as_audio=False):
+        super().__init__(parent)
+        self.paths = [str(path) for path in paths]
+        self.as_audio = as_audio
+        self.cancel_event = threading.Event()
+        self.resources = ExitStack()
+        self.error = ""
+        self.video = self.audio = ""
+        self.info = self.audio_info = None
+
+    def run(self):
+        try:
+            if self.as_audio:
+                self.audio = self.paths[0]
+            else:
+                paths = self.resources.enter_context(prepared_inputs(
+                    self.paths, self.cancel_event, lambda _: None))
+                self.video, self.audio, self.info, self.audio_info = choose_inputs(paths, cancel=self.cancel_event)
+                if self.video:
+                    self.original = self.paths[paths.index(self.video)]
+            if self.as_audio:
+                self.audio_info = inspect_audio(self.audio, ffprobe=find_tool("ffprobe"),
+                                                cancel_event=self.cancel_event)
+        except Exception as exc:
+            self.error = str(exc) or "无法读取素材，请重新选择文件。"
+
+
 class ExportThread(QThread):
     stage_text = pyqtSignal(str)
     plan_text = pyqtSignal(str)
     progress_value = pyqtSignal(int)
-    input_selected = pyqtSignal(str)
-    audio_selected = pyqtSignal(str)
     completed = pyqtSignal(str, object)
     failed = pyqtSignal(str)
 
-    def __init__(self, paths, audio, destination, parent=None, *, master=False):
+    def __init__(self, video, audio, destination, parent, *, original, options, bitrate=None):
         super().__init__(parent)
-        self.paths, self.audio, self.destination = paths, audio, destination
-        self.master = master
+        self.video, self.audio, self.destination = video, audio, destination
+        self.original, self.options, self.bitrate = original, options, bitrate
         self.cancel_event = threading.Event()
         self.detached = threading.Event()
         self.using_remote = False
@@ -97,37 +128,42 @@ class ExportThread(QThread):
             self.pipeline.cancel()
 
     def run(self):
-        scratch_inputs = ExitStack()
         try:
-            paths = scratch_inputs.enter_context(prepared_inputs(self.paths, self.cancel_event, self.stage_text.emit))
-            video, audio, info = choose_inputs(paths, self.audio, self.cancel_event)
+            video, audio = self.video, self.audio
+            info = inspect_media(video, ffprobe=find_tool("ffprobe"), cancel_event=self.cancel_event)
             if self.cancel_event.is_set():
                 raise PipelineCancelled("已取消")
-            if not video:
-                self.audio_selected.emit(audio)
-                return
-            self.input_selected.emit(video)
-            output = next_output(self.destination, video, self.master)
-            profile = None if self.master else active_profile()
+            submission = self.options is None
+            if submission:
+                output = next_output(self.destination, video)
+            else:
+                cfg = make_desktop_job(info, video, output="preview.mp4", audio=audio, **self.options)
+                title = f"{cfg['width']}x{cfg['height']}_{cfg['target_fps'].replace('/', '-')}" + "fps"
+                if cfg["require_atmos"]:
+                    title = "8K120_双杜比母版" if self.options == DEFAULTS else title + "_双杜比"
+                output = next_output(self.destination, video, title=title)
+            profile = active_profile() if submission else None
             if profile:
                 from remote_delivery import export
                 self.using_remote = True
                 self.plan_text.emit(f"使用远端工作站 {profile['host']}。成片将自动保存到所选文件夹。")
-                originals = [*self.paths] + ([self.audio] if self.audio else [])
+                originals = [self.original] + ([audio] if audio else [])
                 result = export(profile, video, audio, originals, output, self.cancel_event,
                                 self.detached, self.stage_text.emit, self.progress_value.emit)
                 report = json.loads(Path(str(result) + ".quality.json").read_text(encoding="utf8"))
                 self.completed.emit(str(result), report)
                 return
-            with tempfile.TemporaryDirectory(prefix="bili-export-", dir=output.parent if self.master else None) as scratch:
-                if self.master:
-                    from consumer_picture import make_master_job
-                    cfg = make_master_job(info, video, str(output), audio=audio, workspace=scratch)
-                    cfg.update(dee_path=os.getenv("DOLBY_DEE_PATH", ""), dee_profile=os.getenv("DOLBY_DEE_PROFILE", ""))
-                    sound = "双杜比母版需要通过 JOC 音轨校验。"
-                else:
+            with tempfile.TemporaryDirectory(prefix="bili-export-", dir=None if submission else output.parent) as scratch:
+                if submission:
                     cfg = make_job(info, video, str(output), audio=audio, workspace=scratch)
                     sound = self.submission_audio_plan(info, audio)
+                else:
+                    cfg.update(output=str(output), workspace=scratch)
+                    if cfg["require_atmos"]:
+                        cfg.update(dee_path=os.getenv("DOLBY_DEE_PATH", ""), dee_profile=os.getenv("DOLBY_DEE_PROFILE", ""))
+                    if self.bitrate is not None:
+                        cfg["audio_bitrate_kbps"] = self.bitrate
+                    sound = AUDIO_LABELS[cfg["audio_mode"]]
                 plan = cfg["picture_plan"]
                 self.plan_text.emit(plan["detail"] + "。\n" + sound)
                 self.stage_text.emit(f"{Path(video).name}　·　{cfg['width']} × {cfg['height']}　·　{plan['output_fps']} fps")
@@ -148,9 +184,7 @@ class ExportThread(QThread):
                     report = {}
                 self.completed.emit(str(result), report)
         except Exception as exc:
-            self.failed.emit("已取消制作，可以重新拖入视频。" if self.cancel_event.is_set() else str(exc))
-        finally:
-            scratch_inputs.close()
+            self.failed.emit("已保留素材和参数，可重新导出。" if self.cancel_event.is_set() else str(exc))
 
     def submission_audio_plan(self, info, audio):
         from consumer_audio import select_tracks
@@ -165,7 +199,7 @@ class ExportThread(QThread):
         return "本次制作主音轨。素材未含可用 Atmos，本机也未配置全景声编码服务。"
 
 
-def result_lines(report, master=False):
+def result_lines(report, master=False, *, custom_audio=None):
     if not report:
         return "成片已保存。本地格式报告未能读取。"
     media = report.get("media", {})
@@ -184,6 +218,10 @@ def result_lines(report, master=False):
         confirmed = media.get("atmos") == "confirmed" and media.get("audio_codec") == "eac3"
         lines.append("杜比全景声　·　已校验 E-AC-3 JOC 音轨" if confirmed else "报告缺少 E-AC-3 JOC 音轨验证结果")
         return "\n".join(lines)
+    if custom_audio is not None:
+        codec = media.get("audio_codec") or "none"
+        lines.append("无音轨" if codec == "none" else f"音频　·　{codec.upper()}")
+        return "\n".join(lines)
     if audio.get("atmos"):
         lines.append("杜比全景声　·　已校验 Atmos 音轨")
     else:
@@ -196,12 +234,15 @@ def result_lines(report, master=False):
     return "\n".join(lines)
 
 
-class ModeTabs(OpticalTabs):
-    def currentData(self):
-        return self.tabData(self.currentIndex())
-
-    def findData(self, value):
-        return next((i for i in range(self.count()) if self.tabData(i) == value), -1)
+DEFAULTS = dict(resolution="8k", fps="120", sr="auto", audio_mode="atmos_auto")
+AUDIO_LABELS = {
+    "atmos_auto": "杜比全景声 · Atmos",
+    "copy": "复制原音轨",
+    "hires": "Hi-Res · 无损优先",
+    "aac": "AAC",
+    "eac3": "E-AC-3 · Dolby Digital Plus",
+    "none": "静音 · 移除音轨",
+}
 
 
 class PathLabel(QLabel):
@@ -256,10 +297,14 @@ class SubmissionWindow(QMainWindow):
         self.error_text = ""
         self.drag_heading = None
         self.preview_process = None
+        self.video_path = ""
+        self.prepared_video = ""
+        self.info = self.audio_info = None
+        self.resources = ExitStack()
+        self.probe = None
         self.setup_ui()
         self.refresh_path()
-        self.refresh_mode()
-        self.mode.currentChanged.connect(self.refresh_mode)
+        self.refresh_settings()
         self.clock = QTimer(self)
         self.clock.setInterval(1000)
         self.clock.timeout.connect(self.show_elapsed)
@@ -352,9 +397,9 @@ class SubmissionWindow(QMainWindow):
         self.primary = GlassButton("选择视频", "primary")
         self.primary.setObjectName("primary")
         self.primary.clicked.connect(self.choose_video)
-        self.stop = GlassButton("取消制作")
+        self.stop = GlassButton("取消导出")
         self.stop.clicked.connect(self.stop_work)
-        self.next_video = GlassButton("再做一个视频")
+        self.next_video = GlassButton("下一个视频")
         self.next_video.clicked.connect(self.choose_next)
         for btn in (self.primary, self.next_video, self.stop):
             btn.pressed.connect(lambda: self.stage.press.go(1))
@@ -370,18 +415,100 @@ class SubmissionWindow(QMainWindow):
         controls = QVBoxLayout(self.inspector)
         controls.setContentsMargins(0, 0, 0, 0)
         controls.setSpacing(8)
-        controls.addWidget(self.caption("导出设置", "section"))
-        controls.addSpacing(3)
-        self.mode = ModeTabs()
-        self.mode.setAccessibleName("制作目标")
-        self.mode.setFocusPolicy(Qt.StrongFocus)
-        for title, master in (("B站投稿", False), ("8K120 双杜比母版", True)):
-            self.mode.setTabData(self.mode.addTab(title), master)
-        self.mode.setTabToolTip(0, "按片源选择投稿帧率与音轨")
-        self.mode.setTabToolTip(1, "本机导出 8K120 并校验 Atmos 音轨")
-        controls.addWidget(self.mode)
-        self.detail_title = self.caption("制作方式", "key")
-        controls.addWidget(self.detail_title)
+        header = QHBoxLayout()
+        header.addWidget(self.caption("导出设置", "section"))
+        header.addStretch()
+        self.preset = self.choice("参数预设", {
+            "master": "8K120 双杜比", "submission": "B站投稿", "custom": "自定义",
+        })
+        self.preset.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        self.preset.setMinimumWidth(154)
+        self.preset.setToolTip("选择预设可重新套用参数，手动调整后转为自定义。")
+        header.addWidget(self.preset)
+        controls.addLayout(header)
+        self.rule(controls)
+
+        self.parameters = QWidget()
+        grid = QGridLayout(self.parameters)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setHorizontalSpacing(12)
+        grid.setVerticalSpacing(7)
+        grid.setColumnStretch(1, 1)
+        self.resolution = self.choice("分辨率", {
+            "8k": "8K   ·   7680 × 4320", "4k": "4K   ·   3840 × 2160",
+            "1440p": "1440p   ·   2560 × 1440", "1080p": "1080p   ·   1920 × 1080",
+            "720p": "720p   ·   1280 × 720", "source": "跟随原片", "custom": "自定义尺寸…",
+        })
+        self.resolution.setToolTip("标准尺寸随横竖屏调整，画面等比缩放并居中补边。")
+        self.fps = self.choice("帧率", {
+            "120": "120 fps", "120000/1001": "119.88 fps", "100": "100 fps", "60": "60 fps",
+            "60000/1001": "59.94 fps", "50": "50 fps", "48": "48 fps", "30": "30 fps",
+            "30000/1001": "29.97 fps", "25": "25 fps", "24": "24 fps", "24000/1001": "23.976 fps",
+            "source": "跟随原片", "custom": "自定义帧率…",
+        })
+        self.sr = self.choice("画面超分", {
+            "auto": "自动选择", "realesrgan_x4plus": "Real-ESRGAN  4×", "off": "关闭 · 仅缩放",
+        })
+        self.audio_mode = self.choice("音频方式", AUDIO_LABELS)
+        self.dimensions = QWidget()
+        dims = QHBoxLayout(self.dimensions)
+        dims.setContentsMargins(0, 0, 0, 0)
+        dims.setSpacing(4)
+        self.pixel_width, self.pixel_height = QSpinBox(), QSpinBox()
+        for field, label, lower, initial in ((self.pixel_width, "宽度", 64, 1920), (self.pixel_height, "高度", 48, 1080)):
+            field.setAccessibleName(label)
+            field.setRange(lower, 7680)
+            field.setValue(initial)
+            field.setSingleStep(2)
+            field.valueChanged.connect(self.settings_edited)
+            dims.addWidget(field, 1)
+        dims.insertWidget(1, self.caption("×", "key"))
+        self.custom_fps = QDoubleSpinBox()
+        self.custom_fps.setAccessibleName("自定义帧率")
+        self.custom_fps.setDecimals(3)
+        self.custom_fps.setRange(.001, 240)
+        self.custom_fps.setValue(120)
+        self.custom_fps.setSuffix(" fps")
+        self.custom_fps.valueChanged.connect(self.settings_edited)
+        self.bitrate = self.choice("音频码率", {})
+        self.bitrate_label = self.caption("码率", "field")
+        self.bitrate.currentIndexChanged.connect(self.settings_edited)
+        for row, label, widget in ((0, "分辨率", self.resolution), (2, "帧率", self.fps),
+                                   (4, "超分", self.sr), (5, "音频", self.audio_mode)):
+            grid.addWidget(self.caption(label, "field"), row, 0)
+            grid.addWidget(widget, row, 1)
+            widget.currentIndexChanged.connect(self.settings_edited)
+        grid.addWidget(self.dimensions, 1, 1)
+        grid.addWidget(self.custom_fps, 3, 1)
+        grid.addWidget(self.bitrate_label, 6, 0)
+        grid.addWidget(self.bitrate, 6, 1)
+        controls.addWidget(self.parameters)
+        self.rule(controls)
+        self.audio_label = PathLabel()
+        self.save_label = PathLabel()
+        for label in (self.audio_label, self.save_label):
+            label.setObjectName("value")
+            label.setTextFormat(Qt.PlainText)
+            label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.add_sound = GlassButton("添加独立音轨…")
+        self.add_sound.clicked.connect(self.choose_sound)
+        self.change_folder = GlassButton("更改位置…")
+        self.change_folder.clicked.connect(self.choose_folder)
+        self.folder = GlassButton("打开文件夹")
+        self.folder.setIcon(action_icon("folder", dark=True))
+        self.folder.clicked.connect(self.open_folder)
+        for caption, label, button in (("音源", self.audio_label, self.add_sound),
+                                       ("保存到", self.save_label, self.change_folder)):
+            line = QHBoxLayout()
+            line.setSpacing(8)
+            line.addWidget(self.caption(caption, "field"))
+            line.addWidget(label, 1)
+            line.addWidget(button)
+            if label is self.save_label:
+                line.addWidget(self.folder)
+            controls.addLayout(line)
+        self.folder.hide()
+        self.rule(controls)
         self.detail = info_label("detail")
         self.detail.setTextInteractionFlags(Qt.TextSelectableByMouse)
         controls.addWidget(self.detail)
@@ -389,43 +516,18 @@ class SubmissionWindow(QMainWindow):
         self.copy_error.clicked.connect(lambda: QApplication.clipboard().setText(self.error_text))
         controls.addWidget(self.copy_error, 0, Qt.AlignLeft)
         self.copy_error.hide()
-        self.rule(controls)
-        audio = QHBoxLayout()
-        audio.addWidget(self.caption("音轨", "key"))
-        audio.addStretch()
-        self.add_sound = GlassButton("添加独立音轨…")
-        self.add_sound.clicked.connect(self.choose_sound)
-        audio.addWidget(self.add_sound)
-        controls.addLayout(audio)
-        self.audio_label = PathLabel()
-        self.save_label = PathLabel()
-        for label in (self.audio_label, self.save_label):
-            label.setObjectName("value")
-            label.setTextFormat(Qt.PlainText)
-            label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        self.audio_label.setPath("随素材读取")
-        controls.addWidget(self.audio_label)
-        self.rule(controls)
-        directory = QHBoxLayout()
-        directory.addWidget(self.caption("保存位置", "key"))
-        directory.addStretch()
-        self.folder = GlassButton("打开所在文件夹")
-        self.folder.setIcon(action_icon("folder", dark=True))
-        self.folder.clicked.connect(self.open_folder)
-        self.change_folder = GlassButton("更改保存位置…")
-        self.change_folder.clicked.connect(self.choose_folder)
-        directory.addWidget(self.folder)
-        directory.addWidget(self.change_folder)
-        controls.addLayout(directory)
-        controls.addWidget(self.save_label)
-        self.folder.hide()
+        self.export_button = GlassButton("开始导出", "primary")
+        self.export_button.setObjectName("export")
+        self.export_button.setMinimumHeight(46)
+        self.export_button.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.export_button.clicked.connect(self.start_export)
+        controls.addWidget(self.export_button)
         controls.addStretch()
         self.workspace.addWidget(self.inspector, 3)
         body.addStretch()
-        self.setTabOrder(self.mode, self.primary)
-        self.setTabOrder(self.primary, self.next_video)
-        self.setTabOrder(self.next_video, self.add_sound)
-        self.setTabOrder(self.add_sound, self.change_folder)
+        self.preset.currentIndexChanged.connect(self.apply_preset)
+        self.setTabOrder(self.primary, self.preset)
+        self.setTabOrder(self.preset, self.resolution)
         self.setStyleSheet("""
             QScrollArea, QWidget#canvas { background: #f4f3ed; }
             QLabel { background: transparent; color: #242822; font: 14px "Microsoft YaHei UI"; }
@@ -437,8 +539,24 @@ class SubmissionWindow(QMainWindow):
             QLabel#timing { font: 13px "Consolas"; color: #243127; }
             QLabel#value, QLabel#detail { font-size: 14px; color: #252c24; }
             QFrame#rule { background: #d4d5ca; }
-            QPushButton, QTabBar { font: 13px "Microsoft YaHei UI"; }
-            QPushButton#primary { font-weight: 600; }
+            QPushButton { font: 13px "Microsoft YaHei UI"; }
+            QPushButton#primary, QPushButton#export { font-weight: 600; }
+            QPushButton#export { font-size: 15px; }
+            QLabel#field { color: #4e564d; font-size: 13px; }
+            QLabel#detail { font-size: 13px; color: #48554a; }
+            QLabel#value { font-size: 13px; }
+            QComboBox, QSpinBox, QDoubleSpinBox {
+                background: #fffefa; border: 1px solid #d1d3c9; border-radius: 8px;
+                font: 13px "Microsoft YaHei UI"; color: #232a24; min-height: 29px; padding: 1px 8px;
+            }
+            QComboBox::drop-down { border: none; width: 30px; }
+            QComboBox:hover, QSpinBox:hover, QDoubleSpinBox:hover { border-color: #a7b1a2; }
+            QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus { border-color: #4c725b; }
+            QComboBox:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled { color: #747a71; background: #eeeee8; }
+            QComboBox QAbstractItemView {
+                background: #fffefa; color: #232a24; selection-background-color: #dae8db;
+                selection-color: #182e21; padding: 3px; border: 1px solid #c5cdc0; outline: none;
+            }
             QProgressBar { border: 0; border-radius: 2px; background: rgba(30,50,40,55); }
             QProgressBar::chunk { border-radius: 2px; background: #305c41; }
             QScrollBar:vertical { background: #f4f3ed; width: 9px; }
@@ -447,6 +565,17 @@ class SubmissionWindow(QMainWindow):
             QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }
             """)
         self.reflow()
+
+    @staticmethod
+    def choice(label, items):
+        field = ExportChoice()
+        field.setAccessibleName(label)
+        field.setCursor(Qt.PointingHandCursor)
+        field.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        field.setMaxVisibleItems(14)
+        for value, title in items.items():
+            field.addItem(title, value)
+        return field
 
     @staticmethod
     def caption(text, name):
@@ -463,13 +592,14 @@ class SubmissionWindow(QMainWindow):
 
     def reflow(self):
         width = min(self.width() - 50, 1420)
-        compact = width < 760
+        compact = width < 825
+        self.inspector.setMinimumWidth(0 if compact else 330)
         self.workspace.setDirection(QBoxLayout.TopToBottom if compact else QBoxLayout.LeftToRight)
         self.workspace.setStretch(0, 0 if compact else 7)
         self.workspace.setStretch(1, 0 if compact else 3)
-        expected = width if compact else width * .67
+        expected = width if compact else min(width * .67, width - 354)
         self.dock_row.setDirection(QBoxLayout.TopToBottom if expected < 470 else QBoxLayout.LeftToRight)
-        self.stage.setFixedHeight(max(250, round(expected * .64)))
+        self.stage.setFixedHeight(max(245 if compact else 360, round(expected * .62)))
         self.stage.place_dock()
 
     def resizeEvent(self, event):
@@ -479,12 +609,13 @@ class SubmissionWindow(QMainWindow):
 
     def load_preview(self, path):
         """Read one small frame asynchronously, independently of the export process."""
-        self.clear_preview()
+        self.frame_caption.setPath(f"{Path(path).name} · 预览加载中")
         try:
             exe = find_tool("ffmpeg")
         except (OSError, RuntimeError):
-            return
+            exe = None
         if not isinstance(exe, (str, Path)):
+            self.frame_caption.setPath(f"{Path(path).name} · 仅显示示例画面")
             return
         process = QProcess(self)
         self.preview_process = process
@@ -502,6 +633,8 @@ class SubmissionWindow(QMainWindow):
             if not image.isNull():
                 self.stage.setFrame(image)
                 self.frame_caption.setPath(Path(path).name)
+            else:
+                self.frame_caption.setPath(f"{Path(path).name} · 仅显示示例画面")
 
         process.finished.connect(finish)
         process.finished.connect(process.deleteLater)
@@ -519,9 +652,9 @@ class SubmissionWindow(QMainWindow):
         if self.preview_process is not None:
             process, self.preview_process = self.preview_process, None
             process.kill()
+            process.waitForFinished(1500)
         self.stage.setFrame()
         self.frame_caption.setPath("示例画面 · Big Buck Bunny")
-
 
     def refresh_path(self):
         self.save_label.setPath(self.exported.parent if self.exported else self.destination)
@@ -538,7 +671,7 @@ class SubmissionWindow(QMainWindow):
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.exported.parent if self.exported else self.destination)))
 
     def choose_video(self):
-        if self.worker:
+        if self.worker or self.probe:
             return
         if self.exported:
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.exported)))
@@ -546,7 +679,7 @@ class SubmissionWindow(QMainWindow):
         self.choose_next()
 
     def choose_next(self):
-        if self.worker:
+        if self.worker or self.probe:
             return
         files, _ = QFileDialog.getOpenFileNames(self, "选择视频，可同时选择一条音轨", "", "媒体文件 (*.*)")
         if files:
@@ -554,45 +687,150 @@ class SubmissionWindow(QMainWindow):
 
     def choose_sound(self):
         if self.soundtrack:
-            self.reset_idle()
+            self.soundtrack, self.audio_info = "", None
+            self.refresh_settings()
             return
-        f, _ = QFileDialog.getOpenFileName(self, "选择要配入的音轨")
-        if f:
-            self.waiting_video(f)
+        path, _ = QFileDialog.getOpenFileName(self, "选择要配入的音轨")
+        if path:
+            self.start_files([path], as_audio=True)
 
-    def reset_idle(self):
+    def apply_preset(self):
+        preset = self.preset.currentData()
+        if preset != "custom":
+            for name, value in DEFAULTS.items():
+                field = getattr(self, name)
+                with QSignalBlocker(field):
+                    if preset == "submission" and name in ("fps", "audio_mode"):
+                        field.addItem("投稿自动匹配" if name == "fps" else "投稿自动选轨", "submission")
+                        value = "submission"
+                    field.setCurrentIndex(field.findData(value))
+        if preset != "submission":
+            # Translate the two automatic publishing choices into editable values.
+            for field in (self.fps, self.audio_mode):
+                index = field.findData("submission")
+                if index < 0:
+                    continue
+                with QSignalBlocker(field):
+                    if field.currentIndex() == index:
+                        if field is self.fps:
+                            rate = plan_picture(self.info)["target_fps"] if self.info else "source"
+                            value = rate if field.findData(rate) >= 0 else "source"
+                        else:
+                            silent = self.info and not (self.soundtrack or self.info.get("audio_streams"))
+                            value = "none" if silent else "copy"
+                        field.setCurrentIndex(field.findData(value))
+                    field.removeItem(index)
+        self.refresh_settings()
+
+    def settings_edited(self):
+        if self.preset.currentData() != "custom":
+            self.preset.setCurrentIndex(self.preset.findData("custom"))
+        else:
+            self.refresh_settings()
+
+    def desktop_options(self):
+        if self.preset.currentData() == "submission":
+            return None
+        options = {name: getattr(self, name).currentData() for name in DEFAULTS}
+        if options["resolution"] == "custom":
+            options["resolution"] = f"{self.pixel_width.value()}x{self.pixel_height.value()}"
+        if options["fps"] == "custom":
+            options["fps"] = f"{self.custom_fps.value():.3f}".rstrip("0").rstrip(".")
+        return options
+
+    def export_plan(self):
+        options = self.desktop_options()
+        if options is None:
+            if not self.info:
+                return "按片源选择投稿帧率和音轨。" + idle_location()
+            cfg = plan_picture(self.info)
+            if cfg["picture_plan"].get("error"):
+                raise ValueError(cfg["picture_plan"]["error"])
+            sound = idle_location()
+        else:
+            mode = options["audio_mode"]
+            if not self.info:
+                if mode == "atmos_auto":
+                    return "杜比视界 8.4 + 杜比全景声\n需要原有的 JOC 音轨或已配置的 Atmos 编码器。"
+                return "本机导出杜比视界 8.4。选择视频后可预览导出规格。"
+            cfg = make_desktop_job(self.info, self.prepared_video, output="preview.mp4",
+                                   audio=self.soundtrack, **options)
+            source = self.audio_info if self.soundtrack else self.info
+            if mode != "none" and not source.get("audio_streams"):
+                raise ValueError("素材没有音轨。请添加独立音轨，或将音频设为「静音」。")
+            if mode == "atmos_auto":
+                if master_audio_plan(source, self.soundtrack, "")["action"] == "copy_joc":
+                    sound = "保留 Atmos 原音轨"
+                elif os.getenv("DOLBY_DEE_PATH") and os.getenv("DOLBY_DEE_PROFILE"):
+                    sound = "编码 Atmos"
+                else:
+                    raise ValueError("未检测到 Atmos。请添加 JOC 音轨、配置 Atmos 编码器，或改选「复制原音轨」。")
+            else:
+                sound = AUDIO_LABELS[mode]
+                if mode in AUDIO_BITRATES_KBPS:
+                    sound += " " + self.bitrate.currentText()
+        plan = cfg["picture_plan"]
+        sr = {"realesrgan_x4plus": "Real-ESRGAN 4×", "anime4k_vulkan": "Anime4K"}.get(
+            plan["sr_method"], "原尺寸" if plan["resize"] == "native" else "等比缩放")
+        if options and options["sr"] == "auto" and plan["sr_method"] == "realesrgan_x4plus":
+            sr = "优先 " + sr
+        rate = float(Fraction(cfg["target_fps"]))
+        return f"{cfg['width']} × {cfg['height']} · {rate:g} fps · 杜比视界 8.4\n{sr} · {sound}"
+
+    def refresh_settings(self):
+        self.dimensions.setVisible(self.resolution.currentData() == "custom")
+        self.custom_fps.setVisible(self.fps.currentData() == "custom")
+        mode = self.audio_mode.currentData()
+        rates = AUDIO_BITRATES_KBPS.get(mode, ())
+        self.bitrate.setVisible(bool(rates))
+        self.bitrate_label.setVisible(bool(rates))
+        if rates and self.bitrate.itemData(0) != rates[0]:
+            with QSignalBlocker(self.bitrate):
+                self.bitrate.clear()
+                for rate in rates:
+                    self.bitrate.addItem(f"{rate} kbps", rate)
+                self.bitrate.setCurrentIndex(len(rates) - 1)
         self.exported = None
-        self.soundtrack = ""
-        self.add_sound.setText("添加独立音轨…")
-        self.audio_label.setPath("随素材读取")
-        self.folder.hide()
-        self.refresh_mode()
-
-    def refresh_mode(self):
-        if self.exported:
-            self.exported = None
-            self.soundtrack = ""
-            self.add_sound.setText("添加独立音轨…")
-            self.audio_label.setPath("随素材读取")
-        self.primary.setText("选择视频")
+        self.error_text = ""
+        self.primary.setText("更换视频" if self.video_path else "选择视频")
         self.primary.setIcon(action_icon("import"))
-        self.primary.setToolTip("选择视频，立即制作（Ctrl+O）")
+        self.primary.setToolTip("选择视频预览（Ctrl+O）")
         self.next_video.hide()
         self.folder.hide()
         self.copy_error.hide()
-        self.error_text = ""
-        self.add_sound.show()
+        self.add_sound.setText("移除独立音轨" if self.soundtrack else "添加独立音轨…")
+        self.add_sound.setEnabled(mode != "none")
+        self.audio_label.setPath("静音" if mode == "none" else
+                                 Path(self.soundtrack).name if self.soundtrack else "视频原声")
+        if self.soundtrack and mode != "none":
+            self.audio_label.setToolTip(self.soundtrack)
         self.change_folder.show()
+        self.refresh_path()
         self.stage.setPhase("idle")
-        self.detail_title.setText("制作方式")
-        master = self.mode.currentData()
-        self.stage.setMaster(master)
-        self.clear_preview()
-        self.heading.setText("拖入视频")
-        self.detail.setText("本机导出 8K120 母版。需要已有 Atmos（JOC）音轨，或配置可用的 Atmos 编码器。" if master else
-                            "按片源选择投稿帧率和音轨。" + idle_location())
-        if not self.soundtrack:
-            self.message.setText("选取或拖入后立即制作。也支持 B站离线 ZIP。")
+        self.stage.setMaster(self.preset.currentData() == "master")
+        self.heading.setText("已载入视频" if self.video_path else "拖入视频")
+        if self.video_path:
+            width = self.info.get("display_width") or self.info["width"]
+            height = self.info.get("display_height") or self.info["height"]
+            rate = float(Fraction(str(self.info["fps_fraction"])))
+            codec = (self.info.get("audio_codec") or "").upper()
+            sound = "无音轨" if not self.info.get("audio_streams") else codec or "内嵌音轨"
+            self.message.setText(f"原片   {width} × {height}   ·   {rate:g} fps   ·   {sound}")
+        elif self.soundtrack:
+            self.message.setPath(f"已选音轨《{Path(self.soundtrack).name}》，请拖入视频。")
+        else:
+            self.message.setText("支持视频、独立音轨和 B站离线 ZIP。")
+        self.problem = ""
+        self.detail.setStyleSheet("")
+        try:
+            self.detail.setText(self.export_plan())
+        except ValueError as exc:
+            self.problem = str(exc)
+            self.detail.setStyleSheet("color: #934d21")
+            self.detail.setText(self.problem)
+        self.export_button.setEnabled(bool(self.video_path) and self.worker is None)
+        self.export_button.setText("开始导出")
+        self.export_button.show()
 
     @staticmethod
     def local_drop(event):
@@ -600,7 +838,7 @@ class SubmissionWindow(QMainWindow):
         return bool(urls) and all(u.isLocalFile() for u in urls)
 
     def dragEnterEvent(self, event):
-        if not self.worker and self.local_drop(event):
+        if not self.worker and not self.probe and self.local_drop(event):
             if self.drag_heading is None:
                 self.drag_heading = self.heading.text()
                 self.heading.setText("松开以载入素材")
@@ -619,7 +857,7 @@ class SubmissionWindow(QMainWindow):
 
     def dropEvent(self, event):
         self.clear_drag()
-        if not self.worker and self.local_drop(event):
+        if not self.worker and not self.probe and self.local_drop(event):
             self.start_files([u.toLocalFile() for u in event.mimeData().urls()])
             event.acceptProposedAction()
 
@@ -629,40 +867,81 @@ class SubmissionWindow(QMainWindow):
             percent = f"{self.bar.value()}%   ·   " if self.bar.maximum() else ""
             self.timing.setText(f"{percent}{seconds // 60:02d}:{seconds % 60:02d}")
 
-    def start_files(self, paths):
-        if self.worker or not paths:
+    def set_input_enabled(self, enabled):
+        for field in (self.primary, self.next_video, self.parameters, self.preset, self.change_folder):
+            field.setEnabled(enabled)
+        self.add_sound.setEnabled(enabled and self.audio_mode.currentData() != "none")
+        self.export_button.setEnabled(enabled and bool(self.video_path))
+
+    def start_files(self, paths, *, as_audio=False):
+        if self.worker or self.probe or not paths:
             return
-        if self.exported:
-            self.reset_idle()
-        master = self.mode.currentData()
-        self.stage.setPhase("running")
-        self.next_video.hide()
+        self.set_input_enabled(False)
+        self.heading.setText("正在读取素材")
+        self.message.setPath(Path(paths[0]).name)
         self.copy_error.hide()
-        self.detail_title.setText("制作方案")
-        self.clear_preview()
-        self.heading.setText("正在制作母版" if master else "正在制作投稿文件")
-        self.message.setText(f"读取素材 · {Path(paths[0]).name}")
-        self.detail.setText("正在检查素材的画面和音轨。")
+        self.probe = InputProbe(paths, self, as_audio=as_audio)
+        self.probe.finished.connect(self.probe_done)
+        self.probe.start()
+
+    def probe_done(self):
+        probe, self.probe = self.probe, None
+        probe.deleteLater()
+        if self.closing:
+            probe.resources.close()
+            self.close()
+            return
+        if not probe.error:
+            if probe.video:
+                self.clear_preview()
+                self.resources.close()
+                self.resources = probe.resources.pop_all()
+                self.video_path, self.prepared_video = probe.original, probe.video
+                self.info = probe.info
+                if self.exported and not probe.audio:
+                    self.soundtrack, self.audio_info = "", None
+                self.load_preview(probe.video)
+            if probe.audio:
+                self.soundtrack, self.audio_info = probe.audio, probe.audio_info
+        probe.resources.close()
+        self.set_input_enabled(True)
+        if probe.error:
+            self.error(probe.error)
+        else:
+            self.refresh_settings()
+
+    def start_export(self):
+        if self.worker or self.probe or not self.video_path:
+            return
+        if self.problem:
+            self.error(self.problem)
+            return
+        options = self.desktop_options()
+        bitrate = self.bitrate.currentData() if self.audio_mode.currentData() in AUDIO_BITRATES_KBPS else None
+        job = ExportThread(self.prepared_video, self.soundtrack, self.destination, self,
+                           original=self.video_path, options=options, bitrate=bitrate)
+        self.worker = job
+        self.exported = None
+        self.error_text = ""
+        self.set_input_enabled(False)
+        self.stage.setPhase("running")
+        self.heading.setText("正在导出")
+        self.message.setPath(Path(self.video_path).name)
         self.bar.setRange(0, 0)
         self.bar.reset()
         self.bar.show()
         self.timing.setText("00:00")
         self.timing.show()
         self.started_at = time.monotonic()
-        for w in (self.primary, self.add_sound, self.folder, self.change_folder):
-            w.hide()
-        self.mode.setEnabled(False)
+        for field in (self.primary, self.next_video, self.folder, self.export_button, self.copy_error):
+            field.hide()
         self.stop.setEnabled(True)
         self.stop.show()
-        job = ExportThread(paths, self.soundtrack, self.destination, self, master=master)
-        self.worker = job
-        job.input_selected.connect(self.load_preview)
         job.stage_text.connect(self.message.setText)
         job.plan_text.connect(self.detail.setText)
         job.progress_value.connect(self.set_progress)
         job.completed.connect(self.done)
         job.failed.connect(self.error)
-        job.audio_selected.connect(self.waiting_video)
         job.finished.connect(self.thread_done)
         self.clock.start()
         job.start()
@@ -673,45 +952,36 @@ class SubmissionWindow(QMainWindow):
             self.bar.setValue(min(100, max(self.bar.value(), value)))
             self.show_elapsed()
 
-    def waiting_video(self, path):
-        self.reset_idle()
-        self.soundtrack = path
-        self.audio_label.setPath(Path(path).name)
-        self.audio_label.setToolTip(str(path))
-        self.add_sound.setText("移除独立音轨")
-        self.message.setText(f"已选音轨《{Path(path).name}》，请拖入视频。")
-
     def done(self, path, report):
         self.exported = Path(path)
         self.stage.setPhase("success")
-        self.detail_title.setText("成片规格")
-        master = self.mode.currentData()
-        self.heading.setText("母版已保存" if master else "投稿文件已保存")
+        options = self.desktop_options()
+        audio = options["audio_mode"] if options else None
+        self.heading.setText("导出完成")
         self.message.setPath(self.exported.name)
-        detail = result_lines(report, master)
-        if not master:
+        detail = result_lines(report, audio == "atmos_auto", custom_audio=audio)
+        if options is None:
             detail += "\n投稿时请按成片音轨选择音质选项，最终标识以 B站转码结果为准。"
+        self.detail.setStyleSheet("")
         self.detail.setText(detail)
         self.primary.setText("播放成片")
         self.primary.setIcon(action_icon("play"))
         self.primary.setToolTip("用默认播放器打开成片")
         self.next_video.show()
-        self.add_sound.hide()
+        self.change_folder.hide()
         self.folder.show()
 
     def error(self, message):
-        if self.soundtrack and Path(self.soundtrack).is_file():
-            self.waiting_video(self.soundtrack)
-            self.detail.setText(f"已保留音轨《{Path(self.soundtrack).name}》，可重新选择视频。")
-        else:
-            self.reset_idle()
         cancelled = self.worker is not None and self.worker.cancel_event.is_set()
+        self.refresh_settings()
         self.stage.setPhase("idle" if cancelled else "error")
-        self.heading.setText("制作已取消" if cancelled else "制作遇到问题")
-        self.message.setText(message if len(message) <= 160 else "处理失败。可复制完整错误详情以排查原因。")
+        self.heading.setText("已取消导出" if cancelled else "请检查导出设置" if self.problem else "处理遇到问题")
         if not cancelled:
             self.error_text = message
             self.copy_error.show()
+            self.detail.setText(message if len(message) <= 180 else "处理失败。可复制完整错误详情以排查原因。")
+        else:
+            self.message.setText(message)
 
     def thread_done(self):
         job, self.worker = self.worker, None
@@ -720,9 +990,7 @@ class SubmissionWindow(QMainWindow):
         self.timing.hide()
         self.stop.hide()
         self.primary.show()
-        self.mode.setEnabled(True)
-        self.add_sound.setVisible(self.exported is None)
-        self.change_folder.setVisible(self.exported is None)
+        self.set_input_enabled(True)
         self.refresh_path()
         if job:
             job.deleteLater()
@@ -733,10 +1001,14 @@ class SubmissionWindow(QMainWindow):
         if self.worker:
             self.worker.cancel()
             self.stop.setEnabled(False)
-            self.message.setText("正在结束本次制作…")
+            self.message.setText("正在结束本次导出…")
 
     def closeEvent(self, event):
-        if self.worker:
+        if self.probe:
+            self.closing = True
+            self.probe.cancel_event.set()
+            event.ignore()
+        elif self.worker:
             self.closing = True
             if self.worker.using_remote:
                 self.worker.detached.set()
@@ -746,11 +1018,12 @@ class SubmissionWindow(QMainWindow):
             event.ignore()
         else:
             self.clear_preview()
+            self.resources.close()
             event.accept()
 
 
 def main(argv=None):
-    opts = argparse.ArgumentParser(description="B站投稿助手")
+    opts = argparse.ArgumentParser(description="8K 杜比工作站")
     opts.add_argument("files", nargs="*")
     opts.add_argument("--output-dir")
     opts.add_argument("--smoke", action="store_true", help=argparse.SUPPRESS)
