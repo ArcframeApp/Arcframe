@@ -8,7 +8,11 @@ Extract the ZIP and launch **B站投稿助手.exe**. The capture below shows the
 
 **Drop a video, review settings, then click 开始导出 (Start export).** Importing a file loads a preview. The default local export targets 8K at 120 fps with Dolby Vision 8.4 and Dolby Atmos. Atmos requires a verified E-AC-3 JOC track or a configured licensed encoder. Choose 复制原音轨 to retain ordinary source audio.
 
-![Desktop preview showing model selection, output settings and AAC bitrate](docs/desktop/workstation.gif)
+Hover over the filmstrip to preview a sample, click or drag to inspect a time, and hold the picture to magnify it. Seeking leaves the full export range intact. The model selectors show the actual automatic choices.
+
+The desktop app saves to `B站投稿` under the system Videos folder by default. Use 更改位置 in the footer to remember another folder. An unavailable folder falls back to the default on launch. The `--output-dir` option only applies to the current session. The Bilibili preset produces a local file for manual submission.
+
+![Desktop preview showing the source filmstrip, automatic models and output settings](docs/desktop/workstation.gif)
 
 The desktop demo uses a cropped, rescaled and retimed excerpt from [Hero](https://commons.wikimedia.org/wiki/File:HERO_-_Blender_Open_Movie-full_movie.webm), © 2018 Blender Foundation / Daniel Martínez Lara, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 
