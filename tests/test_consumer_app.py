@@ -121,10 +121,23 @@ def exercise(case, directory):
             shutil.copyfile(source, expected)
             assert drop(w, [expected])
             ready(w, expected)
+            wait_for(lambda: all(frame is not None for frame in w.timeline.frames))
+            assert w.timeline.isVisible() and w.stage.fit_frame and not w.stage.dock.isVisible()
+            first = w.stage.source
+            QTest.mouseClick(w.timeline, Qt.LeftButton, pos=QPoint(w.timeline.width() // 2, 20))
+            wait_for(lambda: w.preview_process is None)
+            assert .45 < w.timeline.confirmed < .55 and first != w.stage.source
+            QTest.keyClick(w.timeline, Qt.Key_Home)
+            wait_for(lambda: w.preview_process is None)
+            assert w.timeline.confirmed == 0 and w.stage.source == first
+            assert not calls and w.worker is None
             QTest.mouseClick(w.export_button, Qt.LeftButton)
             wait_for(lambda: w.worker is None)
             assert w.error_text and not calls and Path(w.video_path) == expected
             assert w.audio_mode.currentData() == "atmos_auto"
+            assert w.resolve_audio.isVisible()
+            QTest.mouseClick(w.resolve_audio, Qt.LeftButton)
+            assert w.audio_mode.currentData() == "none" and not w.problem and not calls
 
             for field, value in ((w.fps, "48"), (w.audio_mode, "none")):
                 select(w.preset, "submission")
@@ -146,6 +159,17 @@ def exercise(case, directory):
             enter_number(w.custom_fps, "47.625")
             assert not w.problem and w.desktop_options()["resolution"] == "1344x756"
             assert w.desktop_options()["fps"] == "47.625"
+            select(w.audio_mode, "aac")
+            w.showNormal()
+            w.resize(520, 570)
+            QTest.qWait(50)
+            fields = [w.resolution, w.dimensions, w.fps, w.custom_fps, w.interpolation, w.sr,
+                      w.model_hint, w.audio_mode, w.bitrate]
+            visible = [widget.rect().translated(widget.mapTo(w.parameters, QPoint()))
+                       for widget in fields if widget.isVisible()]
+            assert all(a.bottom() < b.top() for a, b in zip(visible, visible[1:])), visible
+            assert w.centralWidget().horizontalScrollBar().maximum() == 0
+            w.showMaximized()
 
             select(w.resolution, "720p")
             select(w.fps, "60")
@@ -328,6 +352,9 @@ class ConsumerInteractionTests(unittest.TestCase):
         saved.mkdir()
         with patch.object(ui, "QSettings", return_value=settings):
             first = ui.SubmissionWindow()
+            movies = ui.QStandardPaths.writableLocation(ui.QStandardPaths.MoviesLocation) or Path.home() / "Videos"
+            self.assertEqual(first.destination, Path(movies) / "B站投稿")
+            self.assertEqual(first.save_label.toolTip(), str(first.destination))
             with patch.object(ui.QFileDialog, "getExistingDirectory", return_value=str(saved)):
                 first.choose_folder()
             second = ui.SubmissionWindow()
