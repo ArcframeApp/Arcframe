@@ -106,8 +106,8 @@ def exercise(case, directory):
         assert w.isVisible() and w.isMaximized() and not w.isFullScreen()
         assert not w.windowFlags() & Qt.FramelessWindowHint and not w.grab().isNull()
         assert not w.findChildren(QTabBar)
-        controls = (w.preset, w.resolution, w.fps, w.sr, w.audio_mode)
-        defaults = ("master", "8k", "120", "auto", "atmos_auto")
+        controls = (w.preset, w.resolution, w.fps, w.interpolation, w.sr, w.audio_mode)
+        defaults = ("master", "8k", "120", "auto", "auto", "atmos_auto")
         assert tuple(control.currentData() for control in controls) == defaults
         assert w.preset.isVisible() and w.preset.parentWidget().rect().contains(w.preset.geometry())
         expected = source
@@ -149,7 +149,11 @@ def exercise(case, directory):
 
             select(w.resolution, "720p")
             select(w.fps, "60")
+            assert "动画" in w.interpolation.itemText(w.interpolation.findData("rife425"))
+            assert "二维" in w.sr.itemText(w.sr.findData("animesr_v2"))
+            select(w.interpolation, "mci")
             select(w.sr, "off")
+            assert "MCI" in w.model_hint.text()
             select(w.audio_mode, "aac")
             assert w.bitrate.isVisible()
             select(w.bitrate, 192)
@@ -199,6 +203,7 @@ def exercise(case, directory):
             assert cfg["audio_mode"] == "aac" and not cfg["require_atmos"]
             assert cfg["audio_bitrate_kbps"] == 192 and Path(cfg["audio"]) == audio
             assert cfg["picture_plan"].get("sr_method") != "realesrgan_x4plus"
+            assert cfg["picture_plan"]["interpolation"] == "mci"
             assert not cfg["bili_one_click"]
         else:
             assert cfg["bili_one_click"]

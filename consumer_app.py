@@ -10,6 +10,13 @@ import threading
 import time
 from pathlib import Path
 
+# On Windows, importing Qt first can bind its older MSVC runtime before ONNX Runtime.
+if sys.platform == "win32":
+    try:
+        import onnxruntime
+    except (ImportError, OSError):
+        pass  # The core build still has the conventional video paths.
+
 from PyQt5.QtCore import Qt, QProcess, QSettings, QSignalBlocker, QStandardPaths, QThread, QTimer, QUrl, pyqtSignal
 from PyQt5.QtGui import QDesktopServices, QFont, QImage, QKeySequence
 from PyQt5.QtWidgets import (QApplication, QBoxLayout, QDoubleSpinBox, QFileDialog,
@@ -21,6 +28,7 @@ from glass_ui import ExportChoice, GlassButton, GlassStage, action_icon
 from app_identity import configure_application
 from bili_archive import prepared_inputs
 from consumer_audio import master_audio_plan
+from media_style import classify_video, INTERP_NAMES, SR_NAMES, STYLE_LABELS
 from consumer_picture import make_desktop_job, make_job, plan_picture
 from pipeline import AUDIO_BITRATES_KBPS, Pipeline, PipelineCancelled, find_tool
 from quality import inspect_audio, inspect_media, QualityError
@@ -99,6 +107,8 @@ class InputProbe(QThread):
                 self.video, self.audio, self.info, self.audio_info = choose_inputs(paths, cancel=self.cancel_event)
                 if self.video:
                     self.original = self.paths[paths.index(self.video)]
+                    self.info["style_analysis"] = classify_video(
+                        self.video, self.info, find_tool("ffmpeg"), self.cancel_event)
             if self.as_audio:
                 self.audio_info = inspect_audio(self.audio, ffprobe=find_tool("ffprobe"),
                                                 cancel_event=self.cancel_event)
@@ -113,10 +123,11 @@ class ExportThread(QThread):
     completed = pyqtSignal(str, object)
     failed = pyqtSignal(str)
 
-    def __init__(self, video, audio, destination, parent, *, original, options, bitrate=None):
+    def __init__(self, video, audio, destination, parent, *, original, options, bitrate=None, style_analysis=None):
         super().__init__(parent)
         self.video, self.audio, self.destination = video, audio, destination
         self.original, self.options, self.bitrate = original, options, bitrate
+        self.style_analysis = style_analysis
         self.cancel_event = threading.Event()
         self.detached = threading.Event()
         self.using_remote = False
@@ -137,7 +148,8 @@ class ExportThread(QThread):
             if submission:
                 output = next_output(self.destination, video)
             else:
-                cfg = make_desktop_job(info, video, output="preview.mp4", audio=audio, **self.options)
+                cfg = make_desktop_job(info, video, output="preview.mp4", audio=audio,
+                                       style_analysis=self.style_analysis, **self.options)
                 title = f"{cfg['width']}x{cfg['height']}_{cfg['target_fps'].replace('/', '-')}" + "fps"
                 if cfg["require_atmos"]:
                     title = "8K120_双杜比母版" if self.options == DEFAULTS else title + "_双杜比"
@@ -168,7 +180,9 @@ class ExportThread(QThread):
                 self.plan_text.emit(plan["detail"] + "。\n" + sound)
                 self.stage_text.emit(f"{Path(video).name}　·　{cfg['width']} × {cfg['height']}　·　{plan['output_fps']} fps")
                 def stage(name, *_):
-                    if plan.get("sr_method") == "realesrgan_x4plus" and "Real-ESRGAN" in name:
+                    if "RIFE 4.25" in name or "AnimeSR" in name:
+                        self.stage_text.emit(name.split(" ", 1)[-1])
+                    elif plan.get("sr_method") == "realesrgan_x4plus" and "Real-ESRGAN" in name:
                         self.stage_text.emit("正在用 Real-ESRGAN 做 AI 画面超分并编码")
                     elif plan["method"] == "motion_interpolation" and name.startswith("1/"):
                         self.stage_text.emit(f"正在生成中间帧并编码画面　·　目标 {plan['output_fps']} fps")
@@ -211,6 +225,11 @@ def result_lines(report, master=False, *, custom_audio=None):
         sw, sh = plan["source_size"]
         picture += f"（由 {sw} × {sh} 放大）"
     lines = [picture]
+    motion = report.get("export", {}).get("video_interpolation") or {}
+    if motion.get("applied"):
+        lines.append("RIFE 4.25 · 运动插帧")
+    elif plan.get("method") == "motion_interpolation":
+        lines.append("FFmpeg MCI · 运动插帧")
     enhancement = report.get("export", {}).get("video_super_resolution") or {}
     if enhancement.get("detail"):
         lines.append(enhancement["detail"])
@@ -234,7 +253,7 @@ def result_lines(report, master=False, *, custom_audio=None):
     return "\n".join(lines)
 
 
-DEFAULTS = dict(resolution="8k", fps="120", sr="auto", audio_mode="atmos_auto")
+DEFAULTS = dict(resolution="8k", fps="120", interpolation="auto", sr="auto", audio_mode="atmos_auto")
 AUDIO_LABELS = {
     "atmos_auto": "杜比全景声 · Atmos",
     "copy": "复制原音轨",
@@ -446,9 +465,17 @@ class SubmissionWindow(QMainWindow):
             "30000/1001": "29.97 fps", "25": "25 fps", "24": "24 fps", "24000/1001": "23.976 fps",
             "source": "跟随原片", "custom": "自定义帧率…",
         })
-        self.sr = self.choice("画面超分", {
-            "auto": "自动选择", "realesrgan_x4plus": "Real-ESRGAN  4×", "off": "关闭 · 仅缩放",
+        self.interpolation = self.choice("插帧模型", {
+            "auto": "自动 · 按片源选择", "rife425": "RIFE 4.25 · 动画 / 快速运动",
+            "mci": "FFmpeg MCI · 实拍 / 常规运动",
         })
+        self.interpolation.setToolTip("提高帧率时生效。RIFE 估计物体运动，MCI 使用 FFmpeg 运动补偿。")
+        self.sr = self.choice("画面超分", {
+            "auto": "自动 · 按片源选择", "animesr_v2": "AnimeSR v2 · 二维动画 / 线稿",
+            "realesrgan_x4plus": "Real-ESRGAN · 实拍 / 三维",
+            "off": "关闭 · 仅缩放，保留原有质感",
+        })
+        self.sr.setToolTip("AnimeSR v2 利用相邻帧恢复二维线条，Real-ESRGAN 逐帧增强纹理。两者均做 4 倍推理。")
         self.audio_mode = self.choice("音频方式", AUDIO_LABELS)
         self.dimensions = QWidget()
         dims = QHBoxLayout(self.dimensions)
@@ -474,15 +501,18 @@ class SubmissionWindow(QMainWindow):
         self.bitrate_label = self.caption("码率", "field")
         self.bitrate.currentIndexChanged.connect(self.settings_edited)
         for row, label, widget in ((0, "分辨率", self.resolution), (2, "帧率", self.fps),
-                                   (4, "超分", self.sr), (5, "音频", self.audio_mode)):
+                                   (4, "插帧", self.interpolation), (5, "超分", self.sr),
+                                   (6, "音频", self.audio_mode)):
             grid.addWidget(self.caption(label, "field"), row, 0)
             grid.addWidget(widget, row, 1)
             widget.currentIndexChanged.connect(self.settings_edited)
         grid.addWidget(self.dimensions, 1, 1)
         grid.addWidget(self.custom_fps, 3, 1)
-        grid.addWidget(self.bitrate_label, 6, 0)
-        grid.addWidget(self.bitrate, 6, 1)
+        grid.addWidget(self.bitrate_label, 7, 0)
+        grid.addWidget(self.bitrate, 7, 1)
         controls.addWidget(self.parameters)
+        self.model_hint = info_label("modelHint")
+        controls.addWidget(self.model_hint)
         self.rule(controls)
         self.audio_label = PathLabel()
         self.save_label = PathLabel()
@@ -542,6 +572,7 @@ class SubmissionWindow(QMainWindow):
             QPushButton { font: 13px "Microsoft YaHei UI"; }
             QPushButton#primary, QPushButton#export { font-weight: 600; }
             QPushButton#export { font-size: 15px; }
+            QLabel#modelHint { color: #3a604c; font-size: 13px; }
             QLabel#field { color: #4e564d; font-size: 13px; }
             QLabel#detail { font-size: 13px; color: #48554a; }
             QLabel#value { font-size: 13px; }
@@ -753,8 +784,27 @@ class SubmissionWindow(QMainWindow):
                 if mode == "atmos_auto":
                     return "杜比视界 8.4 + 杜比全景声\n需要原有的 JOC 音轨或已配置的 Atmos 编码器。"
                 return "本机导出杜比视界 8.4。选择视频后可预览导出规格。"
+            analysis = self.info.get("style_analysis") or {}
             cfg = make_desktop_job(self.info, self.prepared_video, output="preview.mp4",
-                                   audio=self.soundtrack, **options)
+                                   audio=self.soundtrack, style_analysis=analysis, **options)
+            plan = cfg["picture_plan"]
+            style = STYLE_LABELS[analysis.get("style", "unknown")]
+            motion = INTERP_NAMES[plan["interpolation"]]
+            enhancement = SR_NAMES[plan["sr_method"]] if plan["resize"] != "native" else "原尺寸"
+            notes = list(plan["model_notes"])
+            if (plan["interpolation"] == "rife425" and plan["source_fps"] == "24000/1001"
+                    and plan["output_fps"] == "120"):
+                notes.append("23.976 fps 原片选 119.88 fps 可用整倍数加速")
+            selected = f"{style}   ·   {motion}   /   {enhancement}"
+            if analysis.get("reason") and "auto" in (options["interpolation"], options["sr"]):
+                notes.append(analysis["reason"])
+            if notes:
+                selected += "\n" + "。".join(notes)
+            self.model_hint.setText(selected)
+            samples = analysis.get("samples", 0)
+            tip = analysis.get("reason") or f"本机抽取 {samples} 帧，{analysis.get('votes', 0)} 帧判断一致。"
+            self.model_hint.setToolTip(tip + " 手选模型优先。")
+            self.model_hint.show()
             source = self.audio_info if self.soundtrack else self.info
             if mode != "none" and not source.get("audio_streams"):
                 raise ValueError("素材没有音轨。请添加独立音轨，或将音频设为「静音」。")
@@ -769,13 +819,12 @@ class SubmissionWindow(QMainWindow):
                 sound = AUDIO_LABELS[mode]
                 if mode in AUDIO_BITRATES_KBPS:
                     sound += " " + self.bitrate.currentText()
-        plan = cfg["picture_plan"]
-        sr = {"realesrgan_x4plus": "Real-ESRGAN 4×", "anime4k_vulkan": "Anime4K"}.get(
-            plan["sr_method"], "原尺寸" if plan["resize"] == "native" else "等比缩放")
-        if options and options["sr"] == "auto" and plan["sr_method"] == "realesrgan_x4plus":
-            sr = "优先 " + sr
+        if options is None:
+            self.model_hint.setText("B站投稿预设 · 按投稿规格自动匹配")
+            self.model_hint.setToolTip("手动修改画面或音频后，切换至本机自定义导出。")
+            self.model_hint.show()
         rate = float(Fraction(cfg["target_fps"]))
-        return f"{cfg['width']} × {cfg['height']} · {rate:g} fps · 杜比视界 8.4\n{sr} · {sound}"
+        return f"{cfg['width']} × {cfg['height']} · {rate:g} fps · 杜比视界 8.4\n{sound}"
 
     def refresh_settings(self):
         self.dimensions.setVisible(self.resolution.currentData() == "custom")
@@ -821,6 +870,7 @@ class SubmissionWindow(QMainWindow):
         else:
             self.message.setText("支持视频、独立音轨和 B站离线 ZIP。")
         self.problem = ""
+        self.model_hint.hide()
         self.detail.setStyleSheet("")
         try:
             self.detail.setText(self.export_plan())
@@ -877,7 +927,7 @@ class SubmissionWindow(QMainWindow):
         if self.worker or self.probe or not paths:
             return
         self.set_input_enabled(False)
-        self.heading.setText("正在读取素材")
+        self.heading.setText("正在分析素材")
         self.message.setPath(Path(paths[0]).name)
         self.copy_error.hide()
         self.probe = InputProbe(paths, self, as_audio=as_audio)
@@ -919,7 +969,8 @@ class SubmissionWindow(QMainWindow):
         options = self.desktop_options()
         bitrate = self.bitrate.currentData() if self.audio_mode.currentData() in AUDIO_BITRATES_KBPS else None
         job = ExportThread(self.prepared_video, self.soundtrack, self.destination, self,
-                           original=self.video_path, options=options, bitrate=bitrate)
+                           original=self.video_path, options=options, bitrate=bitrate,
+                           style_analysis=self.info.get("style_analysis"))
         self.worker = job
         self.exported = None
         self.error_text = ""
@@ -954,6 +1005,7 @@ class SubmissionWindow(QMainWindow):
 
     def done(self, path, report):
         self.exported = Path(path)
+        self.model_hint.hide()
         self.stage.setPhase("success")
         options = self.desktop_options()
         audio = options["audio_mode"] if options else None

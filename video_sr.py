@@ -1,4 +1,4 @@
-"""Stream SDR frames through the official general Real-ESRGAN x4plus network."""
+"""Stream SDR frames through independently selected interpolation and SR engines."""
 from __future__ import annotations
 
 from contextlib import contextmanager
@@ -63,40 +63,46 @@ def source_filter(info, plan, rate, *, lock_cuts=False):
     # zimg requires an even canvas for subsampled chroma. Expand chroma on
     # odd-sized SDR inputs while preserving every luma sample and pixel.
     chroma = "format=yuv444p," if info["width"] % 2 or info["height"] % 2 else ""
-    return ("setpts=PTS-STARTPTS," + cadence_filter(plan, rate, info["duration"], lock_cuts=lock_cuts) + chroma +
+    # RIFE needs the untouched source timeline, never FFmpeg's synthetic frames.
+    cadence = ("" if plan.get("interpolation") == "rife425" else
+               cadence_filter(plan, rate, info["duration"], lock_cuts=lock_cuts))
+    return ("setpts=PTS-STARTPTS," + cadence + chroma +
             f"zscale=pin={pri}:tin={trc}:min={matrix}:rin={rng}:p=bt709:t=iec61966-2-1:m=gbr:r=full:npl=100,"
             "format=gbrp,format=rgb24")
 
 
-def write_png_frame(stream, path, size):
-    """Split FFmpeg's image2pipe stream without interpreting or changing its pixels."""
-    sign = stream.read(8)
-    if not sign:
-        return None
-    if sign != PNG:
-        raise ValueError("解码器输出了无效的 PNG 帧")
-    sha = hashlib.sha256(sign)
+def _frames(stream, size):
+    """Split image2pipe losslessly. Bound memory and check every frame's dimensions."""
     limit = size[0] * size[1] * 4 + 65536
-    with path.open("wb") as out:
-        out.write(sign)
+    while sign := stream.read(8):
+        if sign != PNG:
+            raise ValueError("解码器输出了无效的 PNG 帧")
+        out = bytearray(sign)
         while True:
             head = stream.read(8)
             if len(head) != 8:
                 raise ValueError("视频解码帧提前结束")
             length, kind = struct.unpack(">I4s", head)
-            if out.tell() + length + 12 > limit:
+            if len(out) + length + 12 > limit:
                 raise ValueError("视频解码帧超出预期范围")
             body = stream.read(length + 4)
             if len(body) != length + 4:
                 raise ValueError("视频解码帧不完整")
             if kind == b"IHDR" and struct.unpack(">II", body[:8]) != tuple(size):
                 raise ValueError("视频解码后的尺寸与源方向不一致")
-            out.write(head)
-            out.write(body)
-            sha.update(head)
-            sha.update(body)
+            out.extend(head)
+            out.extend(body)
             if kind == b"IEND":
-                return sha.digest()
+                yield bytes(out)
+                break
+
+
+def write_png_frame(stream, path, size):
+    image = next(_frames(stream, size), None)
+    if image is not None:
+        path.write_bytes(image)
+        return hashlib.sha256(image).digest()
+    return None
 
 
 def _check_sr_frame(path, size):
@@ -158,81 +164,112 @@ def _codec(cmd, directory, name, job, reading):
                 pass
 
 
-def render(job, ffmpeg, tools, encoder_options):
-    """Bound disk use to one batch; keep only one continuous HLG encoder timeline."""
+def _real_frames(job, tools, frames, folder, stats):
+    """Bound the original Real-ESRGAN batch cache to about 512 MiB on disk."""
     from pipeline import PipelineError, PipelineCancelled
     binary, models = installed_engine(tools)
-    plan = job.cfg["picture_plan"]
-    size = tuple(plan["source_size"])
+    size = tuple(job.cfg["picture_plan"]["source_size"])
     scaled = tuple(4 * dim for dim in size)
-    # Limit transient PNGs to ~512 MiB at the incompressible RGB bound.
     worst_frame = 4 * (size[0] * size[1] + scaled[0] * scaled[1]) + 131072
     batch = min(16, max(1, (512 * 1024**2) // worst_frame))
     if shutil.disk_usage(job.job_dir).free < worst_frame * batch + 32 * 1024**2:
         raise InferenceUnavailable("临时空间不足以处理一批 AI 画面")
+    inputs, outputs = folder / "input", folder / "output"
+    inputs.mkdir()
+    outputs.mkdir()
+    last_key, last_image = None, folder / "last.png"
+    inferred = 0
+    while True:
+        files = {}
+        order = []
+        for i in range(batch):
+            job._boundary()
+            data = next(frames, None)
+            if data is None:
+                break
+            key = hashlib.sha256(data).digest()
+            if key not in files and key != last_key:
+                path = inputs / f"{i:04}.png"
+                path.write_bytes(data)
+                files[key] = outputs / path.name
+            order.append(key)
+        if not order:
+            break
+        if files:
+            try:
+                job._run([binary, "-i", inputs, "-o", outputs, "-m", models, "-n", MODEL,
+                          "-s", "4", "-t", "256", "-j", "1:1:1", "-f", "png"])
+            except PipelineCancelled:
+                raise
+            except (OSError, PipelineError) as exc:
+                raise InferenceUnavailable("本机 Vulkan 引擎未能完成 4 倍模型推理") from exc
+            for image in files.values():
+                _check_sr_frame(image, scaled)
+        for key in order:
+            job._boundary()
+            yield (last_image if key == last_key else files[key]).read_bytes()
+        if order[-1] != last_key:
+            shutil.copyfile(files[order[-1]], last_image)
+            last_key = order[-1]
+        inferred += len(files)
+        for path in (*inputs.glob("*.png"), *outputs.glob("*.png")):
+            path.unlink()
+    stats.update(model=MODEL, inferred_frames=inferred, weights_sha256=WEIGHTS[MODEL + ".bin"])
+
+
+def render(job, ffmpeg, tools, encoder_options):
+    """One decoder, optional neural interpolation, optional SR, one HLG timeline."""
+    plan = job.cfg["picture_plan"]
+    size = tuple(plan["source_size"])
+    cuts = getattr(job, "cut_ticks", set())
+    rife = plan.get("interpolation") == "rife425"
+    sr = plan.get("sr_method", "realesrgan_x4plus")
+    use_sr = sr != "native"
+    scaled = tuple(4 * x for x in size) if use_sr else size
     decoder = [ffmpeg, "-nostdin", "-v", "error", "-xerror", "-i", job.cfg["video"],
                "-map", f"0:{job.info['stream']['index']}", "-an", "-sn", "-dn", "-vf",
-               source_filter(job.info, plan, job.rate,
-                             lock_cuts=job.manifest.get("cut_protection", {}).get("detected_cuts", 0) > 0),
+               source_filter(job.info, plan, job.rate, lock_cuts=bool(cuts)),
                "-fps_mode", "passthrough", "-c:v", "png",
                "-compression_level", "1", "-threads", "1", "-f", "image2pipe", "pipe:1"]
     encoder = [ffmpeg, "-nostdin", "-v", "error", "-xerror", "-y", "-framerate", str(job.rate),
                "-f", "image2pipe", "-c:v", "png", "-i", "pipe:0", "-map", "0:v:0",
                "-vf", job._native_filters(sr_rgb=True), *encoder_options]
-    processed = inferred = 0
+    processed = 0
     estimated = max(1, round(job.info["duration"] * job.rate))
+    stats, motion_stats = {}, {}
     with tempfile.TemporaryDirectory(prefix="sr-", dir=job.job_dir) as tmp:
         folder = Path(tmp)
-        inputs, outputs = folder / "input", folder / "output"
-        inputs.mkdir()
-        outputs.mkdir()
-        last_key, last_image = None, folder / "last.png"
-        with _codec(decoder, folder, "视频解码", job, True) as frames, _codec(encoder, folder, "视频编码", job, False) as sink:
-            ended = False
-            while not ended:
-                files = {}
-                order = []
-                for i in range(batch):
+        with _codec(decoder, folder, "视频解码", job, True) as source, _codec(encoder, folder, "视频编码", job, False) as sink:
+            frames = _frames(source, size)
+            if rife:
+                from rife425_engine import interpolate
+                frames = interpolate(job, tools, frames, folder, cuts, motion_stats)
+            if sr == "animesr_v2":
+                from animesr_engine import upscale
+                frames = upscale(job, tools, frames, folder, cuts, stats)
+            elif use_sr:
+                frames = _real_frames(job, tools, frames, folder, stats)
+            try:
+                for image in frames:
                     job._boundary()
-                    path = inputs / f"{i:04}.png"
-                    key = write_png_frame(frames, path, size)
-                    if key is None:
-                        ended = True
-                        break
-                    if key in files or key == last_key:
-                        path.unlink()
-                    else:
-                        files[key] = outputs / path.name
-                    order.append(key)
-                if files:
-                    try:
-                        job._run([binary, "-i", inputs, "-o", outputs, "-m", models, "-n", MODEL,
-                                  "-s", "4", "-t", "256", "-j", "1:1:1", "-f", "png"])
-                    except PipelineCancelled:
-                        raise
-                    except (OSError, PipelineError) as exc:
-                        raise InferenceUnavailable("本机 Vulkan 引擎未能完成 4 倍模型推理") from exc
-                    for image in files.values():
-                        _check_sr_frame(image, scaled)
-                for key in order:
-                    job._boundary()
-                    image = last_image if key == last_key else files[key]
-                    with image.open("rb") as src:
-                        shutil.copyfileobj(src, sink, 1024 * 1024)
-                if order and order[-1] != last_key:
-                    shutil.copyfile(files[order[-1]], last_image)
-                    last_key = order[-1]
-                processed += len(order)
-                inferred += len(files)
-                job.progress(min(68, 5 + 63 * processed / estimated))
-                for path in (*inputs.glob("*.png"), *outputs.glob("*.png")):
-                    path.unlink()
-    if not processed or not inferred:
+                    if image[:8] != PNG or struct.unpack(">II", image[16:24]) != scaled:
+                        raise InferenceUnavailable("模型输出帧尺寸不符")
+                    sink.write(image)
+                    processed += 1
+                    job.progress(min(68, 5 + 63 * processed / estimated))
+            finally:
+                frames.close()
+    if not processed:
         raise InferenceUnavailable("模型没有生成有效画面")
-    return {"applied": True, "model": MODEL, "model_scale": 4, "inferred_frames": inferred,
-            "encoded_frames": processed, "source_size": list(size), "model_output_size": list(scaled),
-            "output_size": plan["output_size"], "weights_sha256": WEIGHTS[MODEL + ".bin"],
-            "model_input": "full-range sRGB", "cadence_before_inference": plan["method"],
-            "reused_frames": processed - inferred,
-            "detail": f"Real-ESRGAN 通用模型实际完成 4 倍超分至 {scaled[0]}×{scaled[1]}，"
-                      f"输出画布 {plan['output_size'][0]}×{plan['output_size'][1]}"}
+    if rife:
+        job.manifest["video_interpolation"] = dict(motion_stats, applied=True, encoded_frames=processed)
+    if not use_sr:
+        return {"applied": False, "encoded_frames": processed, "detail": "RIFE 4.25 插帧，未使用超分模型"}
+    name = "AnimeSR v2" if sr == "animesr_v2" else "Real-ESRGAN 通用模型"
+    stats.update(applied=True, model_scale=4, encoded_frames=processed, source_size=list(size),
+                 model_output_size=list(scaled), output_size=plan["output_size"],
+                 model_input="full-range sRGB", cadence_before_inference=plan["method"],
+                 reused_frames=processed - stats.get("inferred_frames", processed),
+                 detail=f"{name} 实际完成 4 倍超分至 {scaled[0]}×{scaled[1]}，"
+                        f"输出画布 {plan['output_size'][0]}×{plan['output_size'][1]}")
+    return stats

@@ -15,3 +15,22 @@
 发行包内 `app` 存放可读的应用源码与工具，`runtime` 是隔离的 Windows Python 运行环境，`licenses` 列出依赖来源及许可证。应用采用独立子进程执行视频工具。重新构建后，在新目录解压 ZIP 并启动 `B站投稿助手.exe --smoke`，再用带音轨的短视频从图形界面实际导出。
 
 1080p24 双级超分使用仓库随附的 Anime4K M/S 着色器。构建器校验资源并附上许可。用于该路线的 FFmpeg 还需提供 Vulkan libplacebo、HEVC NVENC、CUDA 解码和 scale_cuda。远端工作站可解压同一个包，见 [配对与验证](../remote_worker/README.md)。
+
+## 可选的动画模型和 DirectML
+
+基础构建继续使用 ONNX Runtime CPU 1.23.2。只在提供 `--model-dir` 时才随包收录下面的权重和程序。把它指向包含 `models`、`rife425` 两个子目录的文件夹，构建器按 `ANIMATION_FILES` 中的 SHA-256 逐项核验。缺少任何一项或文件不匹配都会中止构建。
+
+| 功能 | 相对路径 | 上游来源和许可 |
+| --- | --- | --- |
+| 素材分类 | `models/style.onnx` | [风格分类器](../third_party/style/NOTICE.md) |
+| AnimeSR v2 | `models/AnimeSR_v2.onnx` | [权重来源与 ONNX 导出方式](../third_party/animesr/README.md) |
+| RIFE 4.25 | `rife425/rife-ncnn-vulkan.exe`、`rife425/vcomp140.dll`、`rife425/rife-v4.25/flownet.bin` 和 `flownet.param` | [程序和权重说明](../third_party/rife425/README.md) |
+
+`--directml-wheel` 是独立选项。它将 [ONNX Runtime DirectML 1.24.4](https://pypi.org/project/onnxruntime-directml/1.24.4/#files) 的 CPython 3.12 Windows x64 发行包校验后放进便携运行时，替代 CPU 专用包，同时保留 CPU 执行提供程序。构建机的 Python 环境不受影响。若要从已有 CPU 构建切换到 DirectML，请使用新的输出目录。
+
+```powershell
+python -m pip download --only-binary=:all: --no-deps --dest ..\build-cache onnxruntime-directml==1.24.4
+python packaging\build_portable.py --output "..\dist-animation\B站投稿助手" --cache "..\build-cache" --ffmpeg-bin "C:\ffmpeg\bin" --model-dir ".\tools" --directml-wheel "..\build-cache\onnxruntime_directml-1.24.4-cp312-cp312-win_amd64.whl" --zip "..\dist-animation\B站投稿助手-Windows-x64.zip"
+```
+
+验收时在独立目录解压，先检查 `licenses/sources.json` 的模型清单，然后用 `runtime\python.exe -c "import onnxruntime as ort; print(ort.get_available_providers())"` 查看运行时。用一段带音轨的二维短片实跑自动选择与手选导出，读取成片旁的质量报告确认实际执行的模型。公开分发前还需核对第三方权重、二进制和运行库的各项许可。
