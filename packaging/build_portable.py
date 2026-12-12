@@ -26,6 +26,15 @@ EMBED_SHA = "4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3"
 DOVI_LICENSE = "https://raw.githubusercontent.com/quietvoid/dovi_tool/2.3.4/LICENSE"
 DOVI_SHA = "8cd1262b4edac2df219448d3450ff8e810c775e8025cdbe5e031d8f5efd55db8"
 MODEL_SHA = "e255c76b227f16f7f392cc43677c38bd2c5aa129f042a2ba3eb03fb29e470c7a"
+DML_SHA = "f2ecb68b7b7b259d2ef3112ae760149f9b5a1e7c0fbb73d539da6250a648a614"
+ANIMATION_FILES = {
+    "models/style.onnx": "ea8f4497b0e3ee86f43b6a6fd38884e25f960979a1debb5c4e1ee6a22e80d111",
+    "models/AnimeSR_v2.onnx": "0dc81b8f748838d6627fef0e89ea145d6ade398b3b624af4acdc39434b2181e5",
+    "rife425/rife-ncnn-vulkan.exe": "ddee627a5342e6ac4456625921b8d5ff52c2b459102c1c220106623ae358725a",
+    "rife425/vcomp140.dll": "036b9b3f7ece8dfd48aeccd77113721c5305043aaa9c64d1e72812252727aa7c",
+    "rife425/rife-v4.25/flownet.bin": "10de487a095e61cb2971c39e3b5e17005a70fba6201c77fb96e063f4423b583f",
+    "rife425/rife-v4.25/flownet.param": "6ba231fb00e4ae82b120f938d9b2df91db32fbf322bd110f29450efaf61848d6",
+}
 ESRGAN_RELEASE = "https://github.com/xinntao/Real-ESRGAN/releases/tag/v0.2.5.0"
 ESRGAN_FILES = {
     "realesrgan-ncnn-vulkan.exe": {"07e49f7cbb4ede01ae4dd4c399d3a7e5846e3d2085c3128eff881e55cb7b1a0c"},
@@ -43,6 +52,10 @@ APP_FILES = (
     "hdr_remaster.py", "hires_audio.py", "atmos_cloud.py", "atmos_encoding.py", "flashsr_official.py",
     "ai_audio.py", "install_audio_model.py", "music_sr.py", "music_sr_backend.py", "dolby_opencl.py",
     "video_sr.py", "assets/app.svg", "assets/studio-frame.jpg", "docs/desktop/workstation.gif",
+    "media_style.py", "rife425_engine.py", "animesr_engine.py", "third_party/style/NOTICE.md",
+    "third_party/animesr/LICENSE", "third_party/animesr/README.md", "third_party/animesr/vsr_arch.py",
+    "third_party/animesr/export_onnx.py", "third_party/rife425/LICENSE.ncnn",
+    "third_party/rife425/LICENSE.rife", "third_party/rife425/README.md",
     "docs/comparison/README.md", "docs/comparison/NOTICE.md", "docs/comparison/big-buck-bunny.gif",
     "docs/comparison/bird-detail.png", "examples/animation_comparison.py",
     "LICENSE", "README.md", "DOLBY_ANALYSIS_NOTICE.md", "NOVASR_NOTICE.txt", "FLASHSR_NOTICE.txt", "REAL_ESRGAN_NOTICE.txt",
@@ -121,14 +134,35 @@ def copy_package(name, target):
     return dist.version
 
 
-def populate_runtime(out, cache, ffbin):
+def install_directml(out, wheel):
+    """Install the pinned CPython 3.12 wheel into the isolated runtime only."""
+    if sha(wheel) != DML_SHA:
+        raise RuntimeError("Expected the official onnxruntime-directml 1.24.4 cp312-win_amd64 wheel")
+    site = out / "runtime" / "site-packages"
+    if any(site.glob("onnxruntime-*.dist-info")):
+        raise RuntimeError("A CPU runtime already exists. Build DirectML into a new output directory.")
+    with zipfile.ZipFile(wheel) as archive:
+        for item in archive.infolist():
+            if not item.is_dir() and include_part(Path(item.filename)):
+                archive.extract(item, site)
+    marker = out / "licenses" / "sources.json"
+    sources = json.loads(marker.read_text(encoding="utf-8"))
+    packages = sources["Python packages"]
+    packages.pop("onnxruntime", None)
+    packages["onnxruntime-directml"] = "https://pypi.org/project/onnxruntime-directml/1.24.4/#files"
+    sources["DirectML wheel SHA256"] = DML_SHA
+    marker.write_text(json.dumps(sources, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def populate_runtime(out, cache, ffbin, directml=False):
     runtime = out / "runtime"
     runtime.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(fetch(cache, "python-3.12.10-embed-amd64.zip", EMBED, EMBED_SHA)) as archive:
         archive.extractall(runtime)
     # _pth disables registry, user site, PYTHONPATH and system Python discovery.
     (runtime / "python312._pth").write_text("python312.zip\n.\nsite-packages\n../app\n", encoding="ascii")
-    versions = {name: copy_package(name, runtime / "site-packages") for name in PACKAGES}
+    versions = {name: copy_package(name, runtime / "site-packages") for name in PACKAGES
+                if not (directml and name == "onnxruntime")}
     # ORT can be imported before Qt. Keep the MSVC runtime shipped by the Qt
     # wheel in the executable search directory as well, even on a clean PC.
     qt_bin = runtime / "site-packages" / "PyQt5" / "Qt5" / "bin"
@@ -145,7 +179,7 @@ def populate_runtime(out, cache, ffbin):
             versions[name] = copy_package(name, runtime / "site-packages")
         except metadata.PackageNotFoundError:
             pass
-    if versions["onnxruntime"] != "1.23.2":
+    if not directml and versions["onnxruntime"] != "1.23.2":
         raise RuntimeError("Validate the ONNX runtime version before changing the portable build.")
     lic = out / "licenses"
     copy(runtime / "LICENSE.txt", lic / "Python.txt")
@@ -178,7 +212,26 @@ def populate_runtime(out, cache, ffbin):
     (lic / "sources.json").write_text(json.dumps(sources, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-def install_app(out, icon, extra):
+def install_models(out, model_dir, sources):
+    tools = out / "app" / "tools"
+    if model_dir is None:
+        if any((tools / name).exists() for name in ANIMATION_FILES):
+            raise RuntimeError("This output already contains animation models. Specify --model-dir or use a new directory.")
+        return
+    for name, expected in ANIMATION_FILES.items():
+        if not (model_dir / name).is_file() or sha(model_dir / name) != expected:
+            raise RuntimeError(f"Missing or unverified animation model component: {name}")
+    for name in ANIMATION_FILES:
+        copy(model_dir / name, tools / name)
+    sources["Animation models"] = {
+        "files": ANIMATION_FILES,
+        "style": "https://huggingface.co/deepghs/anime_classification/tree/5ee62e06f5f4cd68a1c2f3bc5dc9805e827d37df/mobilenetv3_v1.5_dist",
+        "AnimeSR": "https://huggingface.co/kadirnar/AnimeSR_v2/blob/main/AnimeSR_v2.pth",
+        "RIFE": "https://github.com/TNTwise/rife-ncnn-vulkan/releases/tag/20250112",
+    }
+
+
+def install_app(out, icon, extra, model_dir=None):
     app = out / "app"
     for name in APP_FILES:
         copy(ROOT / name, app / name)
@@ -202,6 +255,7 @@ def install_app(out, icon, extra):
     sources_file = out / "licenses" / "sources.json"
     sources = json.loads(sources_file.read_text(encoding="utf-8"))
     sources["Real-ESRGAN"] = {"release": ESRGAN_RELEASE, "model": "realesrgan-x4plus", "files": images}
+    install_models(out, model_dir, sources)
     shaders = {"Anime4K_Upscale_CNN_x2_M.glsl": "716e02098a68f0d648761f2b96b4dd139e1cb09b174bb369fca3aa34328fff7e",
                "Anime4K_Upscale_CNN_x2_S.glsl": "4c53ec2e287908f7ee7bcb266b0170421626d663576468b7d7dafc62962649a4"}
     for name, expected in shaders.items():
@@ -223,6 +277,7 @@ def install_app(out, icon, extra):
     (out / "使用说明.txt").write_text(
         "完整解压后双击“B站投稿助手.exe”。选取或拖入视频，确认分辨率、帧率、超分、音频和保存位置，再点击“开始导出”。\n"
         "默认导出 8K 120 帧双杜比母版。全景声需要已有 Atmos（JOC）音轨或已配置的编码器，也可选择其他音频格式。\n"
+        "如需自行选择插帧和超分模型，可直接在导出设置中调整。模型来源与许可见 app/third_party。\n"
         "app 和 runtime 是应用的一部分，请与启动程序放在同一文件夹。"
         "程序源码在 app 文件夹，第三方来源和许可证在 licenses 及 runtime/site-packages 中。\n",
         encoding="utf-8-sig")
@@ -234,6 +289,8 @@ def main():
     parser.add_argument("--cache", type=Path, required=True)
     parser.add_argument("--ffmpeg-bin", type=Path, required=True)
     parser.add_argument("--icon", type=Path)
+    parser.add_argument("--model-dir", type=Path, help="Optional tools directory with the complete animation model set")
+    parser.add_argument("--directml-wheel", type=Path, help="Optional pinned DirectML wheel in place of CPU-only ONNX Runtime")
     parser.add_argument("--extra-source", action="append", default=[])
     parser.add_argument("--prepare-only", action="store_true")
     parser.add_argument("--reuse-runtime", action="store_true")
@@ -252,9 +309,11 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     cache.mkdir(parents=True, exist_ok=True)
     if not args.reuse_runtime:
-        populate_runtime(out, cache, args.ffmpeg_bin.resolve())
+        populate_runtime(out, cache, args.ffmpeg_bin.resolve(), directml=bool(args.directml_wheel))
+    if args.directml_wheel:
+        install_directml(out, args.directml_wheel)
     if not args.prepare_only:
-        install_app(out, args.icon, args.extra_source)
+        install_app(out, args.icon, args.extra_source, args.model_dir)
         if args.zip:
             if args.zip.exists():
                 parser.error("ZIP already exists")

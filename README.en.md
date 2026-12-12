@@ -8,10 +8,14 @@ Extract the ZIP and launch **B站投稿助手.exe**. The capture below shows the
 
 **Drop a video, review settings, then click 开始导出 (Start export).** Importing a file loads a preview. The default local export targets 8K at 120 fps with Dolby Vision 8.4 and Dolby Atmos. Atmos requires a verified E-AC-3 JOC track or a configured licensed encoder. Choose 复制原音轨 to retain ordinary source audio.
 
-![Desktop preview with resolution, frame rate, super-resolution and AAC bitrate controls](docs/desktop/workstation.gif)
+![Desktop preview showing model selection, output settings and AAC bitrate](docs/desktop/workstation.gif)
+
+The desktop demo uses a cropped, rescaled and retimed excerpt from [Hero](https://commons.wikimedia.org/wiki/File:HERO_-_Blender_Open_Movie-full_movie.webm), © 2018 Blender Foundation / Daniel Martínez Lara, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 
 - Choose a standard size, follow the source or enter even dimensions. Pick a frame rate or enter a custom value up to 240 fps within the pixel-rate limit (120 fps at 8K).
-- Choose automatic processing, force Real-ESRGAN 4× for suitable SDR sources or use conventional scaling.
+- Choose interpolation and super-resolution independently. The full model build classifies up to five samples locally. Automatic selection favors [RIFE 4.25](third_party/rife425/README.md) and [AnimeSR v2](third_party/animesr/README.md) for 2D animation, RIFE and Real-ESRGAN for 3D renders, and FFmpeg MCI and Real-ESRGAN for live action or uncertain footage.
+- The [classifier](third_party/style/NOTICE.md) estimates one style for the clip. Hover over the plan for the sample count. Manual choices override that estimate. An unavailable manual selection blocks export. See [Windows packaging](packaging/BUILD.md) for the optional weights.
+- Interpolation runs when increasing the frame rate of eligible SDR video. Neural upscaling accepts suitable 8-bit SDR sources up to 1080p. Both upscalers infer at 4× before adapting to the final canvas. The final report records the selected plan and actual models.
 - Use an embedded or external soundtrack. Select Atmos, source copy, Hi-Res, AAC, E-AC-3 or silence. AAC and E-AC-3 support selectable bitrates.
 
 ## Original and 8K120 output

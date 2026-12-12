@@ -1343,7 +1343,7 @@ class Pipeline:
                     report["export"]["audio_bitrate_kbps"] = self.cfg["audio_bitrate_kbps"]
             if self.cfg.get("master_8k120"):
                 report["export"]["master_8k120"] = True
-            for key in ("hdr_remaster", "dolby_analysis", "rpu_final_validation", "atmos_audio", "free_audio", "ai_denoise", "music_sr", "consumer_audio", "video_super_resolution", "cut_protection"):
+            for key in ("hdr_remaster", "dolby_analysis", "rpu_final_validation", "atmos_audio", "free_audio", "ai_denoise", "music_sr", "consumer_audio", "video_super_resolution", "cut_protection", "video_interpolation"):
                 if key == "atmos_audio" and self.cfg["bili_one_click"] and not self.companion_audio:
                     continue
                 if self.manifest.get(key):
@@ -1483,7 +1483,9 @@ class Pipeline:
         # zscale requires subsampled planes to have whole chroma samples.
         # Keep an odd-sized native image at full chroma resolution until the
         # planned resize produces even dimensions, including for 10/12-bit HDR.
-        odd_native = resize_delivery and not sr_rgb and (visual_width % 2 or visual_height % 2)
+        # RIFE alone feeds the original dimensions, including odd-sized RGB sources.
+        odd_native = (resize_delivery and (not sr_rgb or plan.get("sr_method") == "native")
+                      and (visual_width % 2 or visual_height % 2))
         work_format = "yuv444p16le" if odd_native else "yuv420p10le"
         if odd_native and matrix != "gbr":
             filters += "format=yuv444p16le,"
@@ -1539,7 +1541,9 @@ class Pipeline:
             sr_report = {}
             planned_picture = self.cfg.get("bili_one_click") or _planned_master(self.cfg)
             method = self.cfg.get("picture_plan", {}).get("sr_method") if planned_picture else None
-            if _planned_master(self.cfg) and self.cfg["picture_plan"]["method"] == "motion_interpolation":
+            plan = self.cfg.get("picture_plan", {})
+            using_rife = plan.get("interpolation") == "rife425"
+            if _planned_master(self.cfg) and (plan["method"] == "motion_interpolation" or method == "animesr_v2"):
                 from consumer_picture import prepare_cut_guard
                 self.stage("1/6 检测原片切镜时间", 1, 6)
                 self.manifest["cut_protection"] = prepare_cut_guard(self, find_tool("ffmpeg"))
@@ -1552,20 +1556,26 @@ class Pipeline:
                 except ProfileUnavailable as exc:
                     self._boundary()
                     self.log(f"[画面] {exc}，切换至 Real-ESRGAN")
-            if not sr_report.get("applied") and method in ("realesrgan_x4plus", "anime4k_vulkan"):
+            if not sr_report.get("applied") and (using_rife or method in ("realesrgan_x4plus", "anime4k_vulkan", "animesr_v2")):
                 from video_sr import render, InferenceUnavailable
-                self.stage("1/6 Real-ESRGAN 画面超分与编码", 1, 6)
+                from media_style import SR_NAMES
+                stages = ["RIFE 4.25 插帧"] if using_rife else []
+                if method != "native":
+                    stages.append(SR_NAMES.get(method, "Real-ESRGAN") + " 超分")
+                self.stage("1/6 " + "、".join(stages) + "与编码", 1, 6)
                 try:
                     sr_report = render(self, find_tool("ffmpeg"), TOOLS_DIR, opts)
                 except InferenceUnavailable as exc:
                     self._boundary()
-                    if self.cfg["picture_plan"].get("sr_preference") == "realesrgan_x4plus":
+                    if using_rife or method == "animesr_v2":
+                        raise PipelineError(f"{exc}。请检查模型或手动改用其他方式。") from exc
+                    if plan.get("sr_preference") == "realesrgan_x4plus":
                         raise PipelineError(f"{exc}。请检查 Real-ESRGAN 环境，或将超分改为自动或关闭。") from exc
                     sr_report = {"applied": False, "detail": f"{exc}，本次使用高精度缩放"}
             if sr_report:
                 self.manifest["video_super_resolution"] = sr_report
                 self.log("[画面] " + sr_report["detail"])
-            if not sr_report.get("applied"):
+            if not sr_report.get("applied") and not using_rife:
                 cmd = [find_tool("ffmpeg"), "-nostdin", "-v", "warning", "-y", "-i", self.cfg["video"],
                        "-map", f"0:{self.info['stream']['index']}", "-vf", self._native_filters(), *opts]
                 self._run(cmd, cwd=self.job_dir)

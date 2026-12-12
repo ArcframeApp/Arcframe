@@ -238,13 +238,19 @@ def make_master_job(source, video, output=None, audio="", workspace=None, *, cop
 
 
 def make_desktop_job(source, video, output=None, audio="", workspace=None, *,
-                     resolution="8k", fps="120", sr="auto", audio_mode="atmos_auto"):
+                     resolution="8k", fps="120", sr="auto", audio_mode="atmos_auto",
+                     interpolation="auto", style_analysis=None, installed=None):
     """Plan the editable desktop output from an already probed source."""
     if audio_mode not in ("atmos_auto", "copy", "hires", "aac", "eac3", "none"):
         raise ValueError("未知的音频处理方式")
     if fps is None:
         raise ValueError("请选择输出帧率")
-    cfg = plan_picture(source, resolution=resolution, fps=fps, sr=sr)
+    from media_style import model_inventory, select_models
+    cfg = plan_picture(source, resolution=resolution, fps=fps, sr="auto" if sr == "animesr_v2" else sr)
+    plan = cfg["picture_plan"]
+    if not plan.get("error"):
+        select_models(plan, sr, interpolation, style_analysis or {"style": "unknown"},
+                      model_inventory() if installed is None else installed)
     cfg["desktop_export"] = True
     if (sorted((cfg["width"], cfg["height"])) == [4320, 7680]
             and cfg["target_fps"] in ("120", "120000/1001") and audio_mode in ("atmos_auto", "copy")):
@@ -273,6 +279,8 @@ def prepare_cut_guard(job, ffmpeg):
     metadata = job.job_dir / "master-cut-scores.txt"
     gate = job.job_dir / "master-cut-gate.expr"
     intervals = []
+    job.cut_ticks = set()
+    job.cut_frames = {}
     previous_tick = current_tick = None
     detected = 0
     # scdet uses the same luma difference metric as minterpolate's fdiff.
@@ -287,6 +295,7 @@ def prepare_cut_guard(job, ffmpeg):
             for line in rows:
                 if line.startswith("frame:"):
                     job._boundary()
+                    source_index = int(line.split()[0].split(":", 1)[1])
                     pts = int(line.split()[1].split(":", 1)[1])
                     previous_tick, current_tick = current_tick, ceil(pts * time_base * job.rate)
                 # scdet.time is present only on a detected cut. Also protect a
@@ -299,6 +308,8 @@ def prepare_cut_guard(job, ffmpeg):
                             or (intervals and intervals[-1][1] == current_tick)):
                         continue
                     detected += 1
+                    job.cut_ticks.add(current_tick)
+                    job.cut_frames[source_index] = current_tick
                     if intervals and intervals[-1][1] == previous_tick:
                         intervals[-1] = (intervals[-1][0], current_tick)
                     else:

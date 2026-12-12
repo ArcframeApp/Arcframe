@@ -8,16 +8,34 @@
 
 **拖入视频 → 调整参数 → 点击「开始导出」。** 默认输出 8K、120 fps、杜比视界 8.4 和杜比全景声。拖入文件只读取素材和首帧。按住画面可放大检查，修改参数后，右侧会更新导出规格。
 
-![在同一窗口预览原片、选择 4K 60 fps 和调整 AAC 码率](docs/desktop/workstation.gif)
+![在单页预览《Hero》，自动匹配插帧与超分模型，调整至 4K 60 fps](docs/desktop/workstation.gif)
+
+动图中的二维选段取自 [《Hero》](https://commons.wikimedia.org/wiki/File:HERO_-_Blender_Open_Movie-full_movie.webm)，© 2018 Blender Foundation / Daniel Martínez Lara，[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)。示例对原片进行了节选、裁切、缩放和时序调整。
 
 | 导出设置 | 可选参数 |
 | --- | --- |
 | 分辨率 | 8K、4K、1440p、1080p、720p、跟随原片或手动输入偶数宽高。标准尺寸随横竖屏调整 |
 | 帧率 | 120、60、59.94、23.976 等常用档位，跟随原片或自填数值。8K 最高 120 fps，较低分辨率最高 240 fps |
-| 超分 | 自动选择、指定 Real-ESRGAN 4×、关闭模型仅缩放。强制超分需要适合放大的 8-bit SDR 素材 |
+| 插帧 | 自动、RIFE 4.25（动画、快速运动）、FFmpeg MCI（实拍、常规运动）。提高帧率时生效 |
+| 超分 | 自动、AnimeSR v2（二维动画、线稿）、Real-ESRGAN 4×（实拍、三维渲染）或关闭模型仅缩放 |
 | 音频 | Atmos、复制原音轨、Hi-Res、AAC、E-AC-3 或静音。可替换独立音轨，AAC 和 E-AC-3 可调码率 |
 
 全景声需要现有 E-AC-3 JOC 音轨，或已配置且获得授权的 Atmos 编码器。普通 AAC 素材可以改选「复制原音轨」保留原声。取消导出会保留素材和参数。
+
+## 怎样选择画面模型
+
+导入素材时，工作站用本机的 [MobileNetV3 风格分类模型](third_party/style/NOTICE.md) 抽取最多 5 帧判断风格。右侧显示计划使用的模型，将鼠标放在结果上可查看采样情况。识别按整段视频进行。混剪片可手动指定任意一项，另一项仍可自动选择。
+
+| 片源 | 提高帧率时 | 放大适用的 8-bit SDR 时 |
+| --- | --- | --- |
+| 二维动画、插画 | [RIFE 4.25](third_party/rife425/README.md) | [AnimeSR v2](third_party/animesr/README.md) |
+| 三维渲染 | RIFE 4.25 | Real-ESRGAN x4plus |
+| 实拍、混合或识别不确定 | FFmpeg MCI | Real-ESRGAN x4plus |
+
+- 新模型随完整模型包提供。[便携版构建说明](packaging/BUILD.md)列出可选文件。基础包缺少模型时，自动模式会提示并保留原有处理方式。手选模型不可用时会要求更换设置。
+- 两款超分模型都执行 4 倍推理，再适配输出尺寸。高于 1080p 的输入和 HDR 等高精度画面沿用高精度缩放。低帧率 HDR 暂不支持运动插帧。
+- 24 fps → 120 fps 生成四张中间帧。23.976 fps 片源选择 119.88 fps 可使用整倍数批处理。遇到检测出的切镜，保留原有剪辑时刻并重置 AnimeSR 时序状态。
+- 质检报告的 `export.picture_plan` 记录风格判断和所选方案，`export.video_interpolation` 记录实际 RIFE 推理，`export.video_super_resolution` 记录超分模型、权重指纹和帧数。
 
 ## 原片和 8K120 成片
 

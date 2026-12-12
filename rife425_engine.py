@@ -1,0 +1,176 @@
+"""RIFE 4.25 interpolation for the desktop's streaming PNG pipeline."""
+from __future__ import annotations
+
+from fractions import Fraction
+from itertools import islice
+from math import ceil
+import os
+from pathlib import Path
+import shutil
+import struct
+from tempfile import TemporaryDirectory
+
+from video_sr import InferenceUnavailable, PNG, sha256_file
+
+
+MODEL = "rife-v4.25"
+BINARY = "rife-ncnn-vulkan.exe"
+# TNTwise 20250112 Windows, standard 4.25 (not Lite or Heavy).
+FILES = {
+    BINARY: (7242752, "ddee627a5342e6ac4456625921b8d5ff52c2b459102c1c220106623ae358725a"),
+    "vcomp140.dll": (192104, "036b9b3f7ece8dfd48aeccd77113721c5305043aaa9c64d1e72812252727aa7c"),
+    MODEL + "/flownet.bin": (11360684, "10de487a095e61cb2971c39e3b5e17005a70fba6201c77fb96e063f4423b583f"),
+    MODEL + "/flownet.param": (31289, "6ba231fb00e4ae82b120f938d9b2df91db32fbf322bd110f29450efaf61848d6"),
+}
+
+
+def _directory(tools):
+    return Path(os.environ.get("DOLBY_RIFE425_DIR") or Path(tools) / "rife425")
+
+
+def available(tools):
+    """Presence and size only. Full validation runs once per export."""
+    root = _directory(tools)
+    try:
+        return os.name == "nt" and all((root / name).stat().st_size == size
+                                       for name, (size, _) in FILES.items())
+    except OSError:
+        return False
+
+
+def _installed(tools):
+    root = _directory(tools).resolve()
+    if not available(tools):
+        raise InferenceUnavailable("未安装完整的 Windows RIFE 4.25，请安装模型或改用运动补偿。")
+    try:
+        for name, (_, expected) in FILES.items():
+            if sha256_file(root / name) != expected:
+                raise InferenceUnavailable(f"RIFE 4.25 文件校验失败：{name}")
+    except OSError as exc:
+        raise InferenceUnavailable("无法读取 RIFE 4.25 模型文件。") from exc
+    return root
+
+
+def _run(job, root, *options):
+    from pipeline import PipelineCancelled, PipelineError
+    try:
+        job._run([root / BINARY, "-m", root / MODEL, "-j", "1:1:1", *options], cwd=root)
+    except PipelineCancelled:
+        raise
+    except (OSError, PipelineError) as exc:
+        raise InferenceUnavailable(f"RIFE 4.25 推理失败，请检查 Vulkan 驱动和可用显存。\n{exc}") from exc
+
+
+def _result(path, size):
+    try:
+        data = path.read_bytes()
+    except OSError as exc:
+        raise InferenceUnavailable("RIFE 4.25 未生成预期的插帧。") from exc
+    if (len(data) < 36 or not data.startswith(PNG) or data[12:16] != b"IHDR"
+            or struct.unpack(">II", data[16:24]) != size or data[-8:-4] != b"IEND"):
+        raise InferenceUnavailable("RIFE 4.25 输出无效或分辨率与原片不符。")
+    return data
+
+
+def _batch_shape(size, ratio):
+    # The CLI samples k * input_count / requested_count, then clamps at EOF.
+    # Include one right anchor; consume only the intervals before that anchor.
+    # Keep disk usage bounded even at 4K and for unusual fractional frame rates.
+    peak = 4 * size[0] * size[1] + 131072
+    slots = (512 * 1024**2) // peak
+    p, q = ratio.numerator, ratio.denominator
+    groups = min(slots // (p + q), 32 // q)
+    if groups >= 2:
+        return (groups - 1) * q, (p + q) * groups * peak
+    # Some NTSC conversions need >1000 frames per exact cycle. Use explicit
+    # time steps for those, never round a batch's frame count and drift.
+    return 0, 3 * peak
+
+
+def _infer(job, root, folder, frames, ratio, start, stop, cuts, stats, size, use_batch, previous):
+    source, target = folder / "src", folder / "out"
+    source.mkdir()
+    target.mkdir()
+    loaded = False
+    first_tick = ceil(start * ratio)
+    cut_frames = getattr(job, "cut_frames", {})
+    for tick in range(first_tick, stop):
+        job._boundary()
+        left, remainder = divmod(tick * ratio.denominator, ratio.numerator)
+        i = left - start
+        # A coarse container time base can put a cut on either side of the
+        # nominal CFR tick. Pin the first new frame to its measured PTS.
+        if left in cut_frames and tick <= cut_frames[left]:
+            if tick < cut_frames[left]:
+                yield frames[i - 1] if i else previous
+            else:
+                yield frames[i]
+            continue
+        if left + 1 in cut_frames:
+            yield frames[i + 1] if tick >= cut_frames[left + 1] else frames[i]
+            continue
+        if not remainder or ceil((left + 1) * ratio) in cuts or frames[i] == frames[i + 1]:
+            # This also keeps held animation drawings pixel-identical.
+            yield frames[i]
+            continue
+        if not loaded:
+            count = ceil(Fraction(len(frames), ratio.denominator)) * ratio.denominator if use_batch else 2
+            for n in range(count):
+                job._boundary()
+                (source / f"{n:08d}.png").write_bytes(frames[min(n, len(frames) - 1)])
+            if use_batch:
+                _run(job, root, "-i", source, "-o", target, "-n", str(int(count * ratio)), "-f", "%08d.png")
+            loaded = True
+        if use_batch:
+            result = target / f"{tick - first_tick + 1:08d}.png"
+        else:
+            result = target / "single.png"
+            _run(job, root, "-0", source / "00000000.png", "-1", source / "00000001.png",
+                 "-s", format(remainder / ratio.numerator, ".12f"), "-o", result)
+        data = _result(result, size)
+        result.unlink()
+        stats["inferred_frames"] += 1
+        yield data
+
+
+def interpolate(job, tools, frames, work, cuts, stats):
+    """Yield exact target ticks. Source ticks and hard-cut holds bypass inference."""
+    root = _installed(tools)
+    plan = job.cfg["picture_plan"]
+    size = tuple(plan["source_size"])
+    ratio = Fraction(job.rate) / Fraction(str(plan["source_fps"]))
+    if ratio <= 1:
+        raise InferenceUnavailable("RIFE 4.25 需要输出帧率高于原片帧率。")
+    total = max(1, round(Fraction(str(job.info["duration"])) * job.rate))
+    span, reserve = _batch_shape(size, ratio)
+    if shutil.disk_usage(work).free < reserve + 32 * 1024**2:
+        raise InferenceUnavailable("临时空间不足，无法运行 RIFE 4.25。")
+    stats.update(model=MODEL, backend="ncnn-vulkan", weights_sha256=FILES[MODEL + "/flownet.bin"][1],
+                 inferred_frames=0, output_frames=0)
+    stream = iter(frames)
+    first = next(stream, None)
+    if first is None:
+        raise InferenceUnavailable("RIFE 4.25 没有收到解码帧。")
+    start = 0
+    previous = first
+    while True:
+        job._boundary()
+        batch = [first, *islice(stream, span or 1)]
+        if len(batch) == 1:
+            break
+        stop = min(total, ceil((start + len(batch) - 1) * ratio))
+        with TemporaryDirectory(prefix="rife-", dir=work) as scratch:
+            generated = _infer(job, root, Path(scratch).resolve(), batch, ratio, start, stop,
+                               cuts, stats, size, bool(span), previous)
+            for image in generated:
+                stats["output_frames"] += 1
+                yield image
+        start += len(batch) - 1
+        previous, first = batch[-2:]
+    if total > ceil((start + 1) * ratio) + 1:
+        raise InferenceUnavailable("视频时长大于实际解码帧数，请检查原片时间轴。")
+    last_cut = getattr(job, "cut_frames", {}).get(start, 0)
+    while stats["output_frames"] < total:
+        job._boundary()
+        stats["output_frames"] += 1
+        yield previous if stats["output_frames"] - 1 < last_cut else first
