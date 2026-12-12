@@ -221,7 +221,8 @@ def install_app(out, icon, extra):
         cmd.append("/win32icon:" + str(icon.resolve()))
     subprocess.run([*cmd, str(HERE / "Launcher.cs")], check=True)
     (out / "使用说明.txt").write_text(
-        "完整解压后双击“B站投稿助手.exe”。拖入视频即开始；完成后点击“打开所在文件夹”，只需投稿成片 MP4。\n"
+        "完整解压后双击“B站投稿助手.exe”。选取或拖入视频，确认分辨率、帧率、超分、音频和保存位置，再点击“开始导出”。\n"
+        "默认导出 8K 120 帧双杜比母版。全景声需要已有 Atmos（JOC）音轨或已配置的编码器，也可选择其他音频格式。\n"
         "app 和 runtime 是应用的一部分，请与启动程序放在同一文件夹。"
         "程序源码在 app 文件夹，第三方来源和许可证在 licenses 及 runtime/site-packages 中。\n",
         encoding="utf-8-sig")

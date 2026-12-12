@@ -72,6 +72,14 @@ def probe_video(path):
         raise PipelineError(str(exc)) from exc
 
 
+AUDIO_BITRATES_KBPS = {"aac": (128, 192, 256, 320), "eac3": (384, 448, 640)}
+
+
+def _planned_master(cfg):
+    """Desktop overrides and the 8K120 CLI preset share the calibrated DV path."""
+    return cfg.get("master_8k120") or cfg.get("desktop_export")
+
+
 def output_frame_count(source_count, source_fps, target_fps):
     if source_count <= 0 or Fraction(str(source_fps)) <= 0 or Fraction(str(target_fps)) <= 0:
         raise ValueError("帧数与帧率必须大于零")
@@ -342,6 +350,11 @@ class Pipeline:
             raise PipelineError("不支持的色彩模式")
         if cfg["audio_mode"] not in ("copy", "aac", "eac3", "none", "atmos_auto", "hires"):
             raise PipelineError("不支持的音频模式")
+        if "audio_bitrate_kbps" in cfg:
+            allowed = AUDIO_BITRATES_KBPS.get(cfg["audio_mode"], ())
+            bitrate = cfg["audio_bitrate_kbps"]
+            if type(bitrate) is not int or bitrate not in allowed:
+                raise PipelineError("所选音频编码与码率不匹配，请重新选择 AAC 或 E-AC-3 码率")
         if type(cfg["ai_denoise"]) is not bool or (cfg["ai_denoise"] and cfg["audio_mode"] != "hires"):
             raise PipelineError("AI 人声降噪仅用于免费本地音频路线")
         if type(cfg["music_sr"]) is not bool or (cfg["music_sr"] and (cfg["audio_mode"] != "hires" or cfg["ai_denoise"])):
@@ -427,9 +440,11 @@ class Pipeline:
                                     "-of", "json", self.audio_source])
         audio_streams = [s for s in audio_data.get("streams", []) if s.get("codec_type") == "audio"]
         self.audio_stream = audio_streams[0] if audio_streams else None
+        if cfg.get("desktop_export") and not self.audio_stream and cfg["audio_mode"] not in ("none", "atmos_auto"):
+            raise PipelineError("没有可用音轨，请添加外部音频或选择无音频")
         self.audio_ordinal = 0
         selected_audio_info = None
-        if cfg.get("master_8k120") and cfg["require_atmos"] and len(audio_streams) > 1:
+        if _planned_master(cfg) and cfg["require_atmos"] and len(audio_streams) > 1:
             from consumer_audio import master_joc_ordinal
             from quality import read_audio_probe
             ordinal = master_joc_ordinal(audio_streams)
@@ -810,14 +825,15 @@ class Pipeline:
         rate = Fraction(video["avg_frame_rate"])
         if not supports_8k_dolby_level(video, video["width"], video["height"], rate):
             raise PipelineError("杜比视界解码级别与成片尺寸或帧率不符，未保存输出")
-        if self.cfg.get("master_8k120"):
+        if _planned_master(self.cfg):
             record = next(d for d in video["side_data_list"] if d.get("side_data_type") == "DOVI configuration record")
             if (rate != self.rate or video.get("codec_name") != "hevc" or video.get("pix_fmt") != "yuv420p10le"
                     or video.get("color_transfer") != "arib-std-b67" or video.get("color_primaries") != "bt2020"
                     or video.get("color_space") != "bt2020nc" or record.get("dv_profile") != 8
                     or record.get("dv_bl_signal_compatibility_id") != 4 or record.get("rpu_present_flag") != 1
                     or record.get("bl_present_flag") != 1 or record.get("el_present_flag") != 0):
-                raise PipelineError("8K120 母版的成片帧率、基础层色彩或杜比视界 8.4 配置校验失败")
+                label = "8K120 母版" if self.cfg.get("master_8k120") else "自定义母版"
+                raise PipelineError(f"{label}的成片帧率、基础层色彩或杜比视界 8.4 配置校验失败")
 
     def _encode_batches(self, frames):
         self.stage("3/6 分批超分与 HEVC 编码", 3, 6)
@@ -988,7 +1004,8 @@ class Pipeline:
                     align += f"adelay={offset}S:all=1,"
                 elif offset < 0:
                     align += f"apad,atrim=start_sample={-offset},asetpts=PTS-STARTPTS,"
-                cmd += ["-af", align + "apad", "-ar", "48000", "-c:a", mode, "-b:a", "640k" if mode == "eac3" else "256k"]
+                bitrate = self.cfg.get("audio_bitrate_kbps", 640 if mode == "eac3" else 256)
+                cmd += ["-af", align + "apad", "-ar", "48000", "-c:a", mode, "-b:a", f"{bitrate}k"]
                 channels = int(self.audio_stream.get("channels", 2))
                 if mode == "eac3" and channels > 6:
                     cmd += ["-ac", "6"]
@@ -1238,7 +1255,7 @@ class Pipeline:
                     self.manifest["rpu_final_validation"]["base_picture_sha256"] = base_hash
                     self.manifest["rpu_final_validation"]["base_picture_payload_verified"] = True
             elif (self.cfg["route"] == "preserve" and self.info.get("dv_profile")
-                  and (self.cfg.get("bili_one_click") or self.cfg.get("master_8k120"))):
+                  and (self.cfg.get("bili_one_click") or _planned_master(self.cfg))):
                 video_stream = next(stream for stream in data["streams"] if stream["codec_type"] == "video")
                 self._verify_final_rpu(partial, int(video_stream.get("nb_read_packets") or 0))
             from quality import assess_bilibili, validate_atmos_audio
@@ -1318,8 +1335,12 @@ class Pipeline:
                                 "decode_verified": True, "source": self.cfg["video"]}
             if self.manifest.get("rpu_validation"):
                 report["export"]["rpu_validation"] = self.manifest["rpu_validation"]
-            if (self.cfg["bili_one_click"] or self.cfg.get("master_8k120")) and self.cfg.get("picture_plan"):
+            if (self.cfg["bili_one_click"] or _planned_master(self.cfg)) and self.cfg.get("picture_plan"):
                 report["export"]["picture_plan"] = self.cfg["picture_plan"]
+            if self.cfg.get("desktop_export"):
+                report["export"]["audio_mode"] = self.cfg["audio_mode"]
+                if "audio_bitrate_kbps" in self.cfg:
+                    report["export"]["audio_bitrate_kbps"] = self.cfg["audio_bitrate_kbps"]
             if self.cfg.get("master_8k120"):
                 report["export"]["master_8k120"] = True
             for key in ("hdr_remaster", "dolby_analysis", "rpu_final_validation", "atmos_audio", "free_audio", "ai_denoise", "music_sr", "consumer_audio", "video_super_resolution", "cut_protection"):
@@ -1370,7 +1391,7 @@ class Pipeline:
             raise PipelineError(str(exc)) from exc
 
     def _validate_copy(self, path):
-        planned_dolby = self.cfg.get("master_8k120") or (self.cfg.get("bili_one_click") and self.info.get("dv_profile"))
+        planned_dolby = _planned_master(self.cfg) or (self.cfg.get("bili_one_click") and self.info.get("dv_profile"))
         count = ["-count_packets"] if planned_dolby else []
         data = _json_command([find_tool("ffprobe"), "-v", "error", *count, "-show_streams", "-show_format", "-of", "json", str(path)])
         video = next((s for s in data.get("streams", []) if s.get("codec_type") == "video"), None)
@@ -1423,7 +1444,7 @@ class Pipeline:
         cfg = self.cfg
         filters = "setpts=PTS-STARTPTS,"
         cadence = f"fps={self.rate},"
-        planned_picture = cfg.get("bili_one_click") or cfg.get("master_8k120")
+        planned_picture = cfg.get("bili_one_click") or _planned_master(cfg)
         if planned_picture:
             from consumer_picture import cadence_filter
             cadence = cadence_filter(cfg.get("picture_plan", {}), self.rate, self.info["duration"],
@@ -1516,9 +1537,9 @@ class Pipeline:
                 if "-dolbyvision" in help_text:
                     opts[-1:-1] = ["-dolbyvision", "0"]
             sr_report = {}
-            planned_picture = self.cfg.get("bili_one_click") or self.cfg.get("master_8k120")
+            planned_picture = self.cfg.get("bili_one_click") or _planned_master(self.cfg)
             method = self.cfg.get("picture_plan", {}).get("sr_method") if planned_picture else None
-            if self.cfg.get("master_8k120") and self.cfg["picture_plan"]["method"] == "motion_interpolation":
+            if _planned_master(self.cfg) and self.cfg["picture_plan"]["method"] == "motion_interpolation":
                 from consumer_picture import prepare_cut_guard
                 self.stage("1/6 检测原片切镜时间", 1, 6)
                 self.manifest["cut_protection"] = prepare_cut_guard(self, find_tool("ffmpeg"))
@@ -1538,6 +1559,8 @@ class Pipeline:
                     sr_report = render(self, find_tool("ffmpeg"), TOOLS_DIR, opts)
                 except InferenceUnavailable as exc:
                     self._boundary()
+                    if self.cfg["picture_plan"].get("sr_preference") == "realesrgan_x4plus":
+                        raise PipelineError(f"{exc}。请检查 Real-ESRGAN 环境，或将超分改为自动或关闭。") from exc
                     sr_report = {"applied": False, "detail": f"{exc}，本次使用高精度缩放"}
             if sr_report:
                 self.manifest["video_super_resolution"] = sr_report

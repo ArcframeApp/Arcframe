@@ -1,9 +1,14 @@
-"""Pick a picture route for the desktop and CLI Bilibili export."""
+"""Plan desktop exports, CLI masters and one-click Bilibili submissions."""
 from fractions import Fraction
 from math import ceil
 from pathlib import Path
 
 from quality import assess_bilibili
+
+
+RESOLUTIONS = {"8k": (7680, 4320), "4k": (3840, 2160), "1440p": (2560, 1440),
+               "1080p": (1920, 1080), "720p": (1280, 720)}
+MAX_DV_PIXEL_RATE = 7680 * 4320 * 120
 
 
 def supports_8k_dolby_level(stream, width, height, rate):
@@ -13,7 +18,7 @@ def supports_8k_dolby_level(stream, width, height, rate):
               (2560, 62208000), (3840, 124416000), (3840, 199065600),
               (3840, 248832000), (3840, 398131200), (3840, 497664000),
               (3840, 995328000), (7680, 995328000), (7680, 1990656000),
-              (7680, 3981312000))
+              (7680, MAX_DV_PIXEL_RATE))
     record = next((d for d in stream.get("side_data_list", [])
                    if d.get("side_data_type") == "DOVI configuration record"), {})
     level = record.get("dv_level")
@@ -23,8 +28,8 @@ def supports_8k_dolby_level(stream, width, height, rate):
     return 0 < width <= max_width and height > 0 and 0 < width * height * rate <= max_pixel_rate
 
 
-def _delivery_size(source):
-    """Return the oriented 8K canvas and the aspect-preserving active picture."""
+def _delivery_size(source, resolution="8k"):
+    """Orient standard presets with the picture and honor explicit canvas dimensions."""
     width = int(source.get("display_width") or source["width"])
     height = int(source.get("display_height") or source["height"])
     if min(width, height) <= 0:
@@ -38,22 +43,37 @@ def _delivery_size(source):
     if source.get("rotation") in (90, 270):
         sar = 1 / sar
     display_w, display_h = width * sar, Fraction(height)
-    factor = min(7680 / max(display_w, display_h), 4320 / min(display_w, display_h))
+    if resolution in RESOLUTIONS:
+        canvas = RESOLUTIONS[resolution]
+        if display_w < display_h:
+            canvas = canvas[::-1]
+    elif resolution == "source":
+        # HEVC 4:2:0 needs whole chroma samples, including for odd-sized input.
+        canvas = (2 * ceil(display_w / 2), 2 * ceil(display_h / 2))
+    else:
+        try:
+            w, h = map(int, str(resolution).lower().replace("×", "x").split("x"))
+        except ValueError as exc:
+            raise ValueError("请按 宽×高 输入分辨率，例如 1920×1080") from exc
+        canvas = (w, h)
+    if not (64 <= canvas[0] <= 7680 and 48 <= canvas[1] <= 7680 and not any(n % 2 for n in canvas)):
+        raise ValueError("输出尺寸须为偶数，宽 64–7680，高 48–7680")
+    factor = min(canvas[0] / display_w, canvas[1] / display_h)
     active = tuple(max(2, 2 * round(side * factor / 2)) for side in (display_w, display_h))
-    canvas = (7680, 4320) if display_w >= display_h else (4320, 7680)
     return canvas, active
 
 
-def plan_picture(source, *, master_8k120=False):
+def plan_picture(source, *, master_8k120=False, resolution="8k", fps=None, sr="auto"):
     rate = Fraction(str(source["fps_fraction"]))
     if rate <= 0:
         raise ValueError("源视频缺少有效帧率，请选择可正常播放的原视频")
     width = int(source.get("display_width") or source["width"])
     height = int(source.get("display_height") or source["height"])
-    (w, h), active = _delivery_size(source)
+    (w, h), active = _delivery_size(source, resolution)
     padded = active != (w, h)
     resized = (w, h) != (width, height) or padded
-    upscale = resized and active[0] * active[1] > width * height
+    # Rounding odd sizes and normalizing sample aspect should not trigger AI.
+    upscale = resolution != "source" and resized and active[0] * active[1] > width * height
     stream = source.get("stream", {})
     transfer = source.get("color_transfer", "unknown")
     wide = source.get("color_primaries") == "bt2020" or source.get("color_space") in ("bt2020nc", "bt2020c")
@@ -68,12 +88,24 @@ def plan_picture(source, *, master_8k120=False):
     pix_fmt = source.get("pix_fmt", "")
     motion_input = source.get("bit_depth") == 8 and pix_fmt in (
         "yuv420p", "yuv422p", "yuv444p", "yuvj420p", "yuvj422p", "yuvj444p", "nv12", "nv21")
-    if master_8k120:
+    manual = fps is not None
+    if manual:
+        try:
+            target = rate if fps == "source" else Fraction(str(fps))
+        except (ValueError, ZeroDivisionError) as exc:
+            raise ValueError("请输入有效的帧率，例如 60 或 60000/1001") from exc
+        if not 0 < target <= 240:
+            raise ValueError("输出帧率须大于 0 且不超过 240 fps")
+        if w * h * target > MAX_DV_PIXEL_RATE:
+            raise ValueError("所选尺寸和帧率超出杜比视界的像素速率上限，请降低分辨率或帧率")
+    elif master_8k120:
         ntsc = rate.denominator == 1001 or (stable and nominal.denominator == 1001)
         target = Fraction(120000, 1001) if ntsc else Fraction(120)
-        preserve_cadence = rate == target and stable and (source["width"], source["height"]) == (w, h)
     else:
         target = rate / ceil(rate / 60) if rate > 60 else rate
+    if manual or master_8k120:
+        preserve_cadence = rate == target and stable and (source["width"], source["height"]) == (w, h)
+    else:
         preserve_cadence = rate <= 60
     suitable = (not interlaced and not resized and preserve_cadence
                 and supports_8k_dolby_level(stream, source["width"], source["height"], rate)
@@ -89,12 +121,24 @@ def plan_picture(source, *, master_8k120=False):
     elif suitable:
         method = "preserve"
         detail = "原片已有合规的杜比视界 8.4，保留原画面、动态元数据与帧率"
-    elif master_8k120:
-        if interlaced or not stable or rate > target:
+    elif manual and interlaced:
+        if target > rate * 2:
+            error = "隔行片源仅支持去隔行至两倍源帧率，请降低帧率"
+        else:
+            method = "deinterlace_fields" if target > rate else "deinterlace"
+            detail = f"按原场序去隔行并输出 {target} fps"
+    elif manual and target < rate:
+        method = "decimate"
+        detail = f"按原时间轴选帧至 {target} fps"
+    elif manual or master_8k120:
+        if manual and target > rate and not stable:
+            error = "不规则帧率的视频无法稳定补帧，请选择原片帧率"
+        elif master_8k120 and (interlaced or not stable or rate > target):
             error = "8K120 母版需要帧率稳定、逐行扫描且不高于目标帧率的素材"
         elif rate != target:
             if hdr or not motion_input or width < 64 or height < 48:
-                error = "8K120 运动补帧需要至少 64×48 的 8-bit SDR YUV 素材；高精度 HDR / SDR 可使用原生 120 或 120000/1001 fps 素材"
+                error = ("运动补帧需要至少 64×48 的 8-bit SDR YUV 素材，请选用原片帧率或更低帧率" if manual else
+                         "8K120 运动补帧需要至少 64×48 的 8-bit SDR YUV 素材；高精度 HDR / SDR 可使用原生 120 或 120000/1001 fps 素材")
             else:
                 method = "motion_interpolation"
                 detail = f"按原时间轴运动补帧至 {target} fps，启用切镜检测"
@@ -121,17 +165,27 @@ def plan_picture(source, *, master_8k120=False):
             detail += "，按新画面重新生成杜比元数据"
     neural = (upscale and motion_input and not hdr and min(width, height) >= 32
               and max(width, height) <= 1920 and min(width, height) <= 1080)
-    sr = ("尝试使用 Real-ESRGAN 通用模型做 4 倍画面超分，再适配成片尺寸" if neural else
-          "沿用高精度缩放，保留源信号精度" if resized else "保留原画面尺寸")
+    if sr not in ("auto", "off", "realesrgan_x4plus"):
+        raise ValueError("未知的画面超分方式")
+    if sr == "realesrgan_x4plus" and not neural and not error:
+        error = ("Real-ESRGAN 需要输出尺寸大于原片，请提高分辨率或关闭超分" if not upscale else
+                 "Real-ESRGAN 需要 32 像素以上、最高 1080p 的 8-bit SDR YUV 片源，请改用自动或关闭超分")
+    neural = neural and sr != "off"
+    sr_detail = ("使用 Real-ESRGAN 通用模型做 4 倍画面超分，再适配成片尺寸" if neural else
+                 "沿用高精度缩放，保留源信号精度" if resized else "保留原画面尺寸")
+    if neural and sr == "auto":
+        sr_detail = "尝试" + sr_detail
     plan = {"method": method, "source_fps": str(rate), "output_fps": str(target),
             "source_size": [width, height], "output_size": [w, h],
             "active_size": list(active),
             "resize": "upscale" if upscale else "fit" if resized else "native",
             "sr_method": "realesrgan_x4plus" if neural else "native",
-            "sr_detail": sr, "detail": error or (detail + "；" + sr)}
+            "sr_detail": sr_detail, "detail": error or (detail + "；" + sr_detail)}
+    if manual:
+        plan["sr_preference"] = sr
     if error:
         plan["error"] = error
-    if neural and method == "motion_interpolation" and not error and not master_8k120:
+    if neural and method == "motion_interpolation" and not error and not (master_8k120 or manual):
         from anime_render import eligible
         if eligible(source, plan):
             # A clock such as 1/16000 can represent 24 fps using alternating
@@ -140,7 +194,7 @@ def plan_picture(source, *, master_8k120=False):
             plan.update(sr_method="anime4k_vulkan", output_fps="48",
                         sr_detail="自动检测显卡，使用两级 Anime4K 模型放大画面")
             plan["detail"] = detail + "；" + plan["sr_detail"]
-    cfg = {"route": route, "delivery": "general" if master_8k120 else "bilibili",
+    cfg = {"route": route, "delivery": "general" if master_8k120 or manual else "bilibili",
            "color_mode": "dv84", "rpu_mode": "auto",
            "hdr_remaster": "auto", "width": w, "height": h, "target_fps": str(target),
            "picture_plan": plan, "ai": False, "interp": False}
@@ -149,39 +203,56 @@ def plan_picture(source, *, master_8k120=False):
     return cfg
 
 
-def _picture_job(source_info, video, output, audio, workspace, *, master_8k120, copy_audio=False):
-    cfg = plan_picture(source_info, master_8k120=master_8k120)
+def _picture_job(cfg, video, output, audio, workspace, *, audio_mode, suffix):
     if cfg["picture_plan"].get("error"):
         raise ValueError(cfg["picture_plan"]["error"])
     if not output:
         source = Path(video).resolve()
-        suffix = "8K120_双杜比母版" if master_8k120 else "B站投稿"
-        if copy_audio:
-            suffix = "8K120_原声母版"
         output = source.with_name(f"{source.stem}_{suffix}.mp4")
         number = 2
         while output.exists():
             output = source.with_name(f"{source.stem}_{suffix}_{number}.mp4")
             number += 1
     cfg.update(video=str(video), output=str(output), audio=str(audio or ""),
-               bili_one_click=not master_8k120, audio_mode="atmos_auto" if master_8k120 else "hires",
-               ai_denoise=False, music_sr=False, require_atmos=master_8k120, preset="fast", crf=18)
-    if master_8k120:
-        cfg["master_8k120"] = True
-    if copy_audio:
-        cfg.update(master_copy_audio=True, audio_mode="copy", require_atmos=False)
+               bili_one_click=cfg["delivery"] == "bilibili", audio_mode=audio_mode,
+               ai_denoise=False, music_sr=False, require_atmos=audio_mode == "atmos_auto", preset="fast", crf=18)
     if workspace:
         cfg["workspace"] = str(workspace)
     return cfg
 
 
 def make_job(source_info, video, output=None, audio="", workspace=None):
-    return _picture_job(source_info, video, output, audio, workspace, master_8k120=False)
+    return _picture_job(plan_picture(source_info), video, output, audio, workspace,
+                        audio_mode="hires", suffix="B站投稿")
 
 
 def make_master_job(source, video, output=None, audio="", workspace=None, *, copy_audio=False):
     """Build an 8K120 Dolby Vision master with strict Atmos or explicit source-audio copy."""
-    return _picture_job(source, video, output, audio, workspace, master_8k120=True, copy_audio=copy_audio)
+    cfg = plan_picture(source, master_8k120=True)
+    cfg["master_8k120"] = True
+    if copy_audio:
+        cfg["master_copy_audio"] = True
+    return _picture_job(cfg, video, output, audio, workspace,
+                        audio_mode="copy" if copy_audio else "atmos_auto",
+                        suffix="8K120_原声母版" if copy_audio else "8K120_双杜比母版")
+
+
+def make_desktop_job(source, video, output=None, audio="", workspace=None, *,
+                     resolution="8k", fps="120", sr="auto", audio_mode="atmos_auto"):
+    """Plan the editable desktop output from an already probed source."""
+    if audio_mode not in ("atmos_auto", "copy", "hires", "aac", "eac3", "none"):
+        raise ValueError("未知的音频处理方式")
+    if fps is None:
+        raise ValueError("请选择输出帧率")
+    cfg = plan_picture(source, resolution=resolution, fps=fps, sr=sr)
+    cfg["desktop_export"] = True
+    if (sorted((cfg["width"], cfg["height"])) == [4320, 7680]
+            and cfg["target_fps"] in ("120", "120000/1001") and audio_mode in ("atmos_auto", "copy")):
+        cfg["master_8k120"] = True
+        if audio_mode == "copy":
+            cfg["master_copy_audio"] = True
+    return _picture_job(cfg, video, output, "" if audio_mode == "none" else audio, workspace,
+                        audio_mode=audio_mode, suffix=f"{cfg['width']}x{cfg['height']}_DV84")
 
 
 def _cut_expression(intervals):

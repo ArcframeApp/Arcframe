@@ -4,11 +4,15 @@ Upscale video, interpolate motion and deliver an 8K MP4 with a report of the dec
 
 **[Download for Windows x64](https://github.com/a13718434469/8K-Dolby-Workstation/releases/latest/download/8K-Dolby-Workstation-Windows-x64.zip)** · [SHA-256](https://github.com/a13718434469/8K-Dolby-Workstation/releases/latest/download/8K-Dolby-Workstation-Windows-x64.zip.sha256) · [Release v3.3.0](https://github.com/a13718434469/8K-Dolby-Workstation/releases/tag/v3.3.0) · [中文](README.md)
 
-Extract the entire ZIP and open **B站投稿助手.exe**. Select a delivery target before dropping a video. The 8K120 dual-Dolby master requires an existing Atmos track or a configured Atmos encoder.
+Extract the ZIP and launch **B站投稿助手.exe**. The capture below shows the current source build. The [v3.3.0 desktop recording](https://github.com/a13718434469/8K-Dolby-Workstation/releases/download/v3.3.0/workstation-ui.mp4) shows the earlier two-tab layout.
 
-![Windows desktop capture of the drop target and refractive controls](docs/desktop/workstation.gif)
+**Drop a video, review settings, then click 开始导出 (Start export).** Importing a file loads a preview. The default local export targets 8K at 120 fps with Dolby Vision 8.4 and Dolby Atmos. Atmos requires a verified E-AC-3 JOC track or a configured licensed encoder. Choose 复制原音轨 to retain ordinary source audio.
 
-[Desktop motion recording](https://github.com/a13718434469/8K-Dolby-Workstation/releases/download/v3.3.0/workstation-ui.mp4)
+![Desktop preview with resolution, frame rate, super-resolution and AAC bitrate controls](docs/desktop/workstation.gif)
+
+- Choose a standard size, follow the source or enter even dimensions. Pick a frame rate or enter a custom value up to 240 fps within the pixel-rate limit (120 fps at 8K).
+- Choose automatic processing, force Real-ESRGAN 4× for suitable SDR sources or use conventional scaling.
+- Use an embedded or external soundtrack. Select Atmos, source copy, Hi-Res, AAC, E-AC-3 or silence. AAC and E-AC-3 support selectable bitrates.
 
 ## Original and 8K120 output
 
@@ -41,7 +45,7 @@ For a picture comparison with the source soundtrack, explicitly add `--audio-mod
 
 Open `master.mp4.quality.json` to check the video dimensions, frame rate, Dolby Vision configuration, audio format and processing evidence. Use a compatible playback device to evaluate motion, grading and the spatial mix. A lower-rate HDR or high-bit-depth clip needs the native transcode workflow until high-precision motion interpolation is available.
 
-To open the desktop app, run `.\run.bat`. Select **8K120 双杜比母版（本机）** for a local master. The default Bilibili preset has its own delivery rates and audio choices. Once Bilibili finishes transcoding, inspect the actual playback stream to verify platform delivery.
+Run `.\\run.bat` to open the desktop app. The **B站投稿** preset uses automatic delivery rates and audio selection. Only this preset submits to a paired worker after you click Start export. Custom settings run locally. Once Bilibili finishes transcoding, inspect the actual playback stream to verify platform delivery.
 
 ## Development
 
