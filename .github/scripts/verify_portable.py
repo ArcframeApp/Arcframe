@@ -32,7 +32,11 @@ def main(bundle, source, result):
                     "from PyQt5.QtMultimedia import QAudioOutput"], cwd=result, check=True, timeout=60)
 
     # Ordinary double-click entry, including native Qt platform and embedded Python.
-    subprocess.run([bundle / "B站投稿助手.exe", "--smoke"], cwd=result, check=True, timeout=90)
+    launcher = bundle / "弧光.exe"
+    if not launcher.is_file():
+        # Previous releases also named the launcher after their extracted directory.
+        launcher = bundle / (bundle.name + ".exe")
+    subprocess.run([launcher, "--smoke"], cwd=result, check=True, timeout=90)
     original = app / "assets" / "preview-24fps.mp4"
     output = result / "成片.mp4"
     child_env = dict(os.environ, PYTHONUTF8="1")

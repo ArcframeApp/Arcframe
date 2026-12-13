@@ -1,20 +1,38 @@
-# 8K Dolby Workstation
+# Arcframe 弧光
 
-Upscale video, interpolate motion and deliver an 8K MP4 with a report of the decoded frame rate, Dolby Vision metadata and audio tracks.
+Arcframe is a Windows desktop app for video upscaling, motion interpolation and Dolby Vision export up to 8K at 120 fps. Each MP4 comes with a report covering decoded frame rate, cuts, Dolby Vision metadata and audio.
 
 **[Download for Windows x64](https://github.com/a13718434469/8K-Dolby-Workstation/releases/latest/download/8K-Dolby-Workstation-Windows-x64.zip)** · [SHA-256](https://github.com/a13718434469/8K-Dolby-Workstation/releases/latest/download/8K-Dolby-Workstation-Windows-x64.zip.sha256) · [Release v3.3.0](https://github.com/a13718434469/8K-Dolby-Workstation/releases/tag/v3.3.0) · [中文](README.md)
 
-Extract the ZIP and launch **B站投稿助手.exe**. The capture below shows the current source build. The [v3.3.0 desktop recording](https://github.com/a13718434469/8K-Dolby-Workstation/releases/download/v3.3.0/workstation-ui.mp4) shows the earlier two-tab layout.
+The capture below shows the current Arcframe source build. Extract the entire Arcframe ZIP and launch **弧光.exe**. The download above points to the latest published release. [Version 3.3.0](https://github.com/a13718434469/8K-Dolby-Workstation/releases/download/v3.3.0/workstation-ui.mp4) uses the previous name and two-tab layout.
 
 **Drop a video, review settings, then click 开始导出 (Start export).** Importing a file loads a preview. The default local export targets 8K at 120 fps with Dolby Vision 8.4 and Dolby Atmos. Atmos requires a verified E-AC-3 JOC track or a configured licensed encoder. Choose 复制原音轨 to retain ordinary source audio.
 
 Use Ctrl+O to import a file. Select a shot or drag the timeline to seek through the source. Clips over three minutes switch to evenly spaced samples. If no cuts are detected, use the button beside 镜头 to switch to samples. Use the floating controls to play, pause and step through frames. Click the speaker to adjust preview volume. Press Esc to leave the expanded viewer. Seeking, zoom and preview volume leave the export unchanged.
 
-The desktop app saves to `B站投稿` under the system Videos folder by default. Use 保存到 in the footer to remember another folder. An unavailable folder falls back to the default on launch. The `--output-dir` option only applies to the current session. The Bilibili preset produces a local file for manual submission.
+The desktop app saves to `弧光` under the system Videos folder by default. Use 保存到 in the footer to remember another folder. An unavailable folder falls back to the default on launch. The `--output-dir` option only applies to the current session. Upgrades retain a previously selected folder.
 
 ![Browsing shots, expanding the volume control and adjusting output settings](docs/desktop/workstation.gif)
 
 The desktop recording uses generated storyboard frames for a fictional film, 逆风, and a synthetic test track. The demo keeps the original audio.
+
+## Export presets
+
+| Preset | Picture | Audio |
+| --- | --- | --- |
+| 8K120 dual Dolby (default) | Automatic | Dolby Atmos |
+| 8K120 original audio | Automatic | Copy |
+| 4K120 sports | RIFE 4.25 and automatic upscaling | Copy |
+| 4K60 dual Dolby | Automatic | Dolby Atmos |
+| 4K60 general | Automatic | Copy |
+| 4K60 2D animation | RIFE 4.25 and AnimeSR v2 | Copy |
+| 4K film | Source frame rate and automatic upscaling | Copy |
+| 1080p60 light | MCI and conventional scaling | AAC 192 kbps |
+| Dolby Vision at source size and rate | Re-encode only when needed | Copy |
+
+All presets target Dolby Vision 8.4. Sports and animation need compatible SDR footage below the target frame rate and the specified models. For audio that cannot be copied directly to MP4, choose 改用 AAC or select another encoder. Editing any parameter switches to 自定义 (Custom) while keeping the other settings. Reset returns to the default.
+
+## Custom settings
 
 - Choose a standard size, follow the source or enter even dimensions. Pick a frame rate or enter a custom value up to 240 fps within the pixel-rate limit (120 fps at 8K).
 - Choose interpolation and super-resolution independently. The full model build classifies up to five samples locally. Automatic selection favors [RIFE 4.25](third_party/rife425/README.md) and [AnimeSR v2](third_party/animesr/README.md) for 2D animation, RIFE and Real-ESRGAN for 3D renders, and FFmpeg MCI and Real-ESRGAN for live action or uncertain footage.
@@ -53,7 +71,7 @@ For a picture comparison with the source soundtrack, explicitly add `--audio-mod
 
 Open `master.mp4.quality.json` to check the video dimensions, frame rate, Dolby Vision configuration, audio format and processing evidence. Use a compatible playback device to evaluate motion, grading and the spatial mix. A lower-rate HDR or high-bit-depth clip needs the native transcode workflow until high-precision motion interpolation is available.
 
-Run `.\\run.bat` to open the desktop app. The **B站投稿** preset uses automatic delivery rates and audio selection. Only this preset submits to a paired worker after you click Start export. Custom settings run locally. Once Bilibili finishes transcoding, inspect the actual playback stream to verify platform delivery.
+Run `run.bat` to open Arcframe. All desktop presets and custom exports run locally. The [remote worker CLI](remote_worker/README.md) remains available for explicit remote jobs.
 
 ## Development
 

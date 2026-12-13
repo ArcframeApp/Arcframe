@@ -21,7 +21,7 @@ import zipfile
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-NAME = "B站投稿助手"
+NAME = "弧光"
 EMBED = "https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip"
 EMBED_SHA = "4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3"
 DOVI_LICENSE = "https://raw.githubusercontent.com/quietvoid/dovi_tool/2.3.4/LICENSE"
@@ -313,9 +313,11 @@ def install_app(out, icon, extra, model_dir=None):
     cmd.append("/win32icon:" + str(icon.resolve()))
     subprocess.run([*cmd, str(HERE / "Launcher.cs")], check=True)
     (out / "使用说明.txt").write_text(
-        "完整解压后双击“B站投稿助手.exe”。选取或拖入视频，确认分辨率、帧率、超分、音频和保存位置，再点击“开始导出”。\n"
-        "默认导出 8K 120 帧双杜比母版。全景声需要已有 Atmos（JOC）音轨或已配置的编码器，也可选择其他音频格式。\n"
-        "如需自行选择插帧和超分模型，可直接在导出设置中调整。模型来源与许可见 app/third_party。\n"
+        f"弧光 Arcframe\n\n完整解压后双击“{NAME}.exe”。选择或拖入视频，再在右侧选择导出预设。\n"
+        "默认预设为 8K 120 帧双杜比。全景声需要已有 Atmos（JOC）音轨或已配置的编码器。"
+        "要保留原声，可选择 8K 120 帧原声预设。\n"
+        "调整分辨率、帧率、插帧、超分或音频后会切换为自定义。核对保存位置后点击“开始导出”。\n"
+        "桌面预设均在本机运行。模型来源与许可见 app/third_party。\n"
         "app 和 runtime 是应用的一部分，请与启动程序放在同一文件夹。"
         "程序源码在 app 文件夹，第三方来源和许可证在 licenses 及 runtime/site-packages 中。\n",
         encoding="utf-8-sig")
@@ -323,7 +325,7 @@ def install_app(out, icon, extra, model_dir=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", type=Path, required=True, help="new directory for the portable application")
+    parser.add_argument("--output", type=Path, required=True, help="new output directory for Arcframe")
     parser.add_argument("--cache", type=Path, required=True)
     parser.add_argument("--ffmpeg-bin", type=Path, required=True)
     parser.add_argument("--icon", type=Path, help="Custom Windows ICO, defaults to assets/app.svg")
@@ -354,12 +356,13 @@ def main():
         with tempfile.TemporaryDirectory(dir=cache) as staging:
             icon = args.icon
             if icon is None:
-                icon = Path(staging) / "workstation.ico"
+                icon = Path(staging) / "arcframe.ico"
                 windows_icon(icon)
             install_app(out, icon, args.extra_source, args.model_dir)
         if args.zip:
-            if args.zip.exists():
-                parser.error("ZIP already exists")
+            checksum = args.zip.with_name(args.zip.name + ".sha256")
+            if args.zip.exists() or checksum.exists():
+                parser.error("ZIP or SHA-256 file already exists")
             with tempfile.NamedTemporaryFile(dir=args.zip.resolve().parent, delete=False) as pending:
                 temp_zip = Path(pending.name)
             try:
@@ -370,7 +373,10 @@ def main():
                 os.rename(temp_zip, args.zip)
             finally:
                 temp_zip.unlink(missing_ok=True)
-            print(f"{args.zip}  SHA256 {sha(args.zip)}")
+            digest = sha(args.zip)
+            with checksum.open("x", encoding="utf-8", newline="\n") as file:
+                file.write(f"{digest}  {args.zip.name}\n")
+            print(f"{args.zip}  SHA256 {digest}")
     print(out)
 
 
