@@ -12,6 +12,8 @@
 .\.venv\Scripts\python.exe packaging\build_portable.py --output "..\dist\B站投稿助手" --cache "..\build-cache" --ffmpeg-bin "C:\ffmpeg\bin" --zip "..\dist\B站投稿助手-Windows-x64.zip"
 ```
 
+构建器默认从 `assets/app.svg` 生成多尺寸 Windows 图标。要覆盖启动程序图标，可用 `--icon` 指定 ICO 文件。复用运行环境（`--reuse-runtime`）前请确认已包含 PyQt5 的 QtMultimedia 模块、Qt5Multimedia.dll 和 Qt 的 `plugins/audio` 目录。旧版运行环境缺少这些组件时请在新目录完整构建。
+
 发行包内 `app` 存放可读的应用源码与工具，`runtime` 是隔离的 Windows Python 运行环境，`licenses` 列出依赖来源及许可证。应用采用独立子进程执行视频工具。重新构建后，在新目录解压 ZIP 并启动 `B站投稿助手.exe --smoke`，再用带音轨的短视频从图形界面实际导出。
 
 1080p24 双级超分使用仓库随附的 Anime4K M/S 着色器。构建器校验资源并附上许可。用于该路线的 FFmpeg 还需提供 Vulkan libplacebo、HEVC NVENC、CUDA 解码和 scale_cuda。远端工作站可解压同一个包，见 [配对与验证](../remote_worker/README.md)。
