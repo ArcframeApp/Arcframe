@@ -10,6 +10,21 @@ from video_sr import source_filter
 
 
 class ModelSelectionTests(unittest.TestCase):
+    def test_held_frames_counted_within_bursts_and_large_cuts_ignored(self):
+        import numpy as np
+        from media_style import _motion_counts
+        frames = np.full((6, 16, 16, 3), 2, dtype=np.uint8)
+        frames[2:4] = 9
+        frames[4:] = 220
+        self.assertEqual(_motion_counts(frames), (3, 4))
+        self.assertEqual(_motion_counts(frames[:1]), (0, 0))
+
+    def test_agreement_and_average_score_both_required(self):
+        uncertain = [0.25, 0.5, 0.1, 0.0, 0.15]
+        group = [0.1, 0.25, 0.25, 0.3, 0.1]
+        self.assertEqual(consensus([uncertain] * 5)["style"], "unknown")
+        self.assertEqual(consensus([group] * 5)["style"], "animation")
+
     source = {"width": 480, "height": 270, "fps_fraction": "24", "fps": 24.0, "duration": 2,
               "stream": {"r_frame_rate": "24"}, "pix_fmt": "yuv420p", "bit_depth": 8}
     installed = {"rife425": True, "animesr_v2": True}

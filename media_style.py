@@ -29,6 +29,17 @@ def consensus(predictions):
             "samples": len(scores), "classifier": "deepghs/mobilenetv3_v1.5_dist"}
 
 
+def _motion_counts(frames):
+    """Compare adjacent frames within one burst, never across sparse seeks."""
+    import numpy as np
+    if len(frames) < 2:
+        return 0, 0
+    # Aim for repeated drawings / near-stills, not an estimate of optical flow.
+    pixels = frames[:, ::4, ::4, :].astype(np.int16)
+    difference = np.abs(np.diff(pixels, axis=0)).mean(axis=(1, 2, 3))
+    return int((difference < 1.0).sum()), int((difference < 35).sum())
+
+
 def classify_video(video, info, ffmpeg, cancel, model=None):
     """Sample at most five points off the UI thread. Never upload media or fetch weights."""
     model = Path(model or STYLE_FILE)
@@ -50,15 +61,25 @@ def classify_video(video, info, ffmpeg, cancel, model=None):
         predictions = []
         # Decode short previews once. Sparse seeks avoid scanning a feature-length file.
         short = duration <= 10
-        count = min(5, max(1, int(info.get("total_frames") or
-                                  round(duration * float(info.get("fps") or 24)))))
+        total = max(1, int(info.get("total_frames") or round(duration * float(info.get("fps") or 24))))
+        count = min(5, total)
+        burst = min(6, total // count)
+        still = pairs = 0
+        # Decode the same five regions for both checks. Only one image per
+        # region is classified. The others reveal held frames within each shot.
+        filters = "scale=384:384:flags=bicubic"
+        if short:
+            starts = [min(total - burst, max(0, int((i + .5) * total / count - burst / 2)))
+                      for i in range(count)]
+            select = "+".join(f"between(n,{n},{n + burst - 1})" for n in starts)
+            filters = f"select='{select}'," + filters
         for fraction in ((0,) if short else (.1, .3, .5, .7, .9)):
             if cancel.is_set():
                 return unknown
-            filters = (f"fps={count}/{duration:.8f}," if short else "") + "scale=384:384:flags=bicubic"
             cmd = [ffmpeg, "-nostdin", "-v", "error", "-ss", f"{duration * fraction:.6f}",
                    "-threads", "2", "-i", str(video), "-map", f"0:{info['stream']['index']}",
-                   "-frames:v", str(count) if short else "1", "-an", "-vf", filters, "-pix_fmt", "rgb24",
+                   "-frames:v", str(burst * (count if short else 1)), "-fps_mode", "passthrough",
+                   "-an", "-vf", filters, "-pix_fmt", "rgb24",
                    "-threads", "1", "-f", "rawvideo", "pipe:1"]
             with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as proc:
@@ -77,12 +98,18 @@ def classify_video(video, info, ffmpeg, cancel, model=None):
                     break
             if proc.returncode or not data or len(data) % (384 * 384 * 3):
                 continue
-            for rgb in np.frombuffer(data, np.uint8).reshape(-1, 384, 384, 3):
+            frames = np.frombuffer(data, np.uint8).reshape(-1, 384, 384, 3)
+            for i in range(0, len(frames), burst):
+                group = frames[i:i + burst]
+                held, valid = _motion_counts(group)
+                still += held
+                pairs += valid
+                rgb = group[len(group) // 2] if short else group[0]
                 if rgb.std() < 6:
                     continue
                 array = rgb.transpose(2, 0, 1)[None].astype(np.float32) / 127.5 - 1
                 predictions.append(session.run(["output"], {"input": array})[0][0])
-        return consensus(predictions)
+        return dict(consensus(predictions), still_pairs=still, compared_pairs=pairs)
     except Exception as exc:
         # Classification is optional on portable installations without ORT.
         return dict(unknown, reason=f"风格识别不可用（{type(exc).__name__}）")

@@ -20,14 +20,19 @@ class MasterWindowTests(unittest.TestCase):
         expected = {
             "master": ("8k", "120", "auto", "auto", "atmos_auto"),
             "master_copy": ("8k", "120", "auto", "auto", "copy"),
-            "sport": ("4k", "120", "rife425", "auto", "copy"),
+            "upscale8": ("8k", "source", "auto", "auto", "copy"),
+            "smooth4": ("4k", "120", "auto", "auto", "copy"),
             "cinema_dolby": ("4k", "60", "auto", "auto", "atmos_auto"),
             "standard": ("4k", "60", "auto", "auto", "copy"),
-            "animation": ("4k", "60", "rife425", "animesr_v2", "copy"),
             "film": ("4k", "source", "auto", "auto", "copy"),
-            "light": ("1080p", "60", "mci", "off", "aac"),
+            "hires": ("4k", "source", "auto", "auto", "hires"),
+            "qhd": ("1440p", "60", "auto", "auto", "copy"),
+            "light": ("1080p", "60", "auto", "auto", "aac"),
+            "review": ("720p", "source", "auto", "off", "aac"),
+            "motion": ("source", "120", "auto", "off", "copy"),
             "native": ("source", "source", "auto", "off", "copy"),
         }
+        bitrates = {"light": 192, "review": 128}
         fields = ("resolution", "fps", "interpolation", "sr", "audio_mode")
         self.assertEqual(ui.DEFAULTS, dict(zip(fields, expected["master"])))
         with tempfile.TemporaryDirectory() as folder, patch.object(ui, "Pipeline") as pipeline:
@@ -36,8 +41,13 @@ class MasterWindowTests(unittest.TestCase):
                 menu = window.preset
                 self.assertCountEqual([menu.itemData(i) for i in range(menu.count())], [*expected, "custom"])
                 self.assertNotIn("投稿", menu.toolTip())
-                self.assertTrue(all("投稿" not in menu.itemText(i) for i in range(menu.count())))
-                for key in (*expected, "master", "light"):
+                titles = {menu.itemData(i): menu.itemText(i) for i in range(menu.count())}
+                for title in titles.values():
+                    self.assertNotRegex(title, "投稿|通用|电影|运动|二维动画")
+                self.assertIn("原声", titles["standard"])
+                self.assertIn("原声", titles["film"])
+                self.assertIn("原帧率", titles["film"])
+                for key in (*expected, "master", "review", "light"):
                     with self.subTest(preset=key):
                         menu.setCurrentIndex(menu.findData(key))
                         self.assertEqual(menu.currentData(), key)
@@ -46,12 +56,13 @@ class MasterWindowTests(unittest.TestCase):
                         self.assertEqual(window.desktop_options(), dict(zip(fields, expected[key])))
                         self.assertEqual(window.fps.findData("submission"), -1)
                         self.assertEqual(window.audio_mode.findData("submission"), -1)
-                        if key == "light":
-                            self.assertEqual(window.bitrate.currentData(), 192)
+                        if key in bitrates:
+                            self.assertEqual(window.bitrate.currentData(), bitrates[key])
                             window.bitrate.setCurrentIndex(window.bitrate.findData(256))
                             self.assertEqual(menu.currentData(), "custom")
                             self.assertEqual(window.bitrate.currentData(), 256)
                         self.assertIsNone(window.worker)
+                        self.assertIsNone(window.recommendation)
                         self.assertFalse(window.export_button.isEnabled())
                 # An edit must not mutate the preset. Reselecting also restores its bitrate.
                 menu.setCurrentIndex(menu.findData("light"))

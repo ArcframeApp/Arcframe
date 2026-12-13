@@ -16,27 +16,37 @@ The desktop app saves to `弧光` under the system Videos folder by default. Use
 
 The desktop recording uses generated storyboard frames for a fictional film, 逆风, and a synthetic test track. The demo keeps the original audio.
 
+## Source recommendations
+
+After import, review the suggested resolution, frame rate and reason. Click 应用 (Apply) to update just those two settings. This keeps model overrides, audio settings and the output folder. Review any remaining warnings before starting export.
+
+Arcframe aims for roughly 2× per edge on eligible SDR material and preserves unusual aspect ratios. High bit depth, HDR and inputs above the neural upscaling range generally keep their original size. Eligible 23.976, 24, 25, 29.97 and 30 fps footage can use exact doubling. High frame rates and unstable timing favor the source rate. On builds with the style model, Arcframe compares adjacent frames in bursts of up to six images. With at least six valid pairs and at least half near-static, it favors the original cadence. These are heuristics. Sparse samples can miss motion elsewhere in a clip.
+
 ## Export presets
 
 | Preset | Picture | Audio |
 | --- | --- | --- |
 | 8K120 dual Dolby (default) | Automatic | Dolby Atmos |
 | 8K120 original audio | Automatic | Copy |
-| 4K120 sports | RIFE 4.25 and automatic upscaling | Copy |
+| 8K at source rate | Automatic upscaling | Copy |
+| 4K120 original audio | Automatic | Copy |
 | 4K60 dual Dolby | Automatic | Dolby Atmos |
-| 4K60 general | Automatic | Copy |
-| 4K60 2D animation | RIFE 4.25 and AnimeSR v2 | Copy |
-| 4K film | Source frame rate and automatic upscaling | Copy |
-| 1080p60 light | MCI and conventional scaling | AAC 192 kbps |
+| 4K60 original audio | Automatic | Copy |
+| 4K at source rate | Automatic upscaling | Copy |
+| 4K at source rate, lossless preferred | Automatic upscaling | Hi-Res preferred |
+| 1440p60 | Automatic | Copy |
+| 1080p60 | Automatic | AAC 192 kbps |
+| 720p preview | Conventional scaling at source rate | AAC 128 kbps |
+| 120 fps at source size | Automatic interpolation | Copy |
 | Dolby Vision at source size and rate | Re-encode only when needed | Copy |
 
-All presets target Dolby Vision 8.4. Sports and animation need compatible SDR footage below the target frame rate and the specified models. For audio that cannot be copied directly to MP4, choose 改用 AAC or select another encoder. Editing any parameter switches to 自定义 (Custom) while keeping the other settings. Reset returns to the default.
+All presets target Dolby Vision 8.4. For audio that cannot be copied directly to MP4, choose 改用 AAC or select another encoder. Editing any parameter switches to 自定义 (Custom) while keeping the other settings. Reset returns to the default.
 
 ## Custom settings
 
 - Choose a standard size, follow the source or enter even dimensions. Pick a frame rate or enter a custom value up to 240 fps within the pixel-rate limit (120 fps at 8K).
 - Choose interpolation and super-resolution independently. The full model build classifies up to five samples locally. Automatic selection favors [RIFE 4.25](third_party/rife425/README.md) and [AnimeSR v2](third_party/animesr/README.md) for 2D animation, RIFE and Real-ESRGAN for 3D renders, and FFmpeg MCI and Real-ESRGAN for live action or uncertain footage.
-- The [classifier](third_party/style/NOTICE.md) estimates one style for the clip. Hover over the plan for the sample count. Manual choices override that estimate. An unavailable manual selection blocks export. See [Windows packaging](packaging/BUILD.md) for the optional weights.
+- The [MobileNetV3 classifier](third_party/style/NOTICE.md) runs locally with ONNX Runtime on the CPU. It estimates a single style from up to five RGB frames at 384 × 384. It groups animation, illustration and comics together. It needs at least three usable frames, a winning mean score of at least 72% and at least 75% of the votes. Low agreement triggers the fallback for mixed footage. Hover over the plan for the sample count. Manual choices override that estimate. An unavailable manual selection blocks export. See [Windows packaging](packaging/BUILD.md) for the optional weights.
 - Interpolation runs when increasing the frame rate of eligible SDR video. Neural upscaling accepts suitable 8-bit SDR sources up to 1080p. Both upscalers infer at 4× before adapting to the final canvas. The final report records the selected plan and actual models.
 - Use an embedded or external soundtrack. Select Atmos, source copy, Hi-Res, AAC, E-AC-3 or silence. AAC and E-AC-3 support selectable bitrates.
 
