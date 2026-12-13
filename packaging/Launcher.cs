@@ -4,6 +4,9 @@ using System.IO;
 using System.Text;
 using System.Windows.Forms;
 
+[assembly: System.Reflection.AssemblyTitle("弧光 Arcframe")]
+[assembly: System.Reflection.AssemblyProduct("弧光 Arcframe")]
+
 internal static class Launcher
 {
     // Windows' argv quoting rules must also handle quotes and trailing slashes.
@@ -45,7 +48,7 @@ internal static class Launcher
         catch (Exception error)
         {
             MessageBox.Show("请完整解压 ZIP 后再打开程序。\n\n" + error.Message,
-                            "B站投稿助手", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                            "弧光 Arcframe", MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 1;
         }
     }

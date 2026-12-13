@@ -14,7 +14,9 @@ permissions: {}
 
 env:
   RELEASE_TAG: ${{ inputs.tag || github.event.release.tag_name }}
+  # Keep the stable public download URL. Local Arcframe builds use the second name.
   ZIP_NAME: 8K-Dolby-Workstation-Windows-x64.zip
+  LOCAL_ZIP_NAME: Arcframe-Windows-x64.zip
 
 jobs:
   fetch:
@@ -27,18 +29,24 @@ jobs:
       contents: write
     steps:
       - name: Download and verify release assets
+        id: candidate
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][a-zA-Z0-9.-]+)?$ ]]
+          assets=$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
+          if ! grep -Fxq "$ZIP_NAME" <<< "$assets"; then
+            ZIP_NAME="$LOCAL_ZIP_NAME"
+          fi
           gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern "$ZIP_NAME" --pattern "$ZIP_NAME.sha256"
           digest=$(cut -d ' ' -f 1 < "$ZIP_NAME.sha256")
           [[ "$digest" =~ ^[0-9A-Fa-f]{64}$ ]]
           printf '%s  %s\n' "$digest" "$ZIP_NAME" | sha256sum --check
+          echo "file=$ZIP_NAME" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         with:
           name: portable-candidate
-          path: 8K-Dolby-Workstation-Windows-x64.zip
+          path: ${{ steps.candidate.outputs.file }}
           compression-level: 0
           retention-days: 1
 
@@ -65,7 +73,10 @@ jobs:
           PYTHONUTF8: '1'
         run: |
           $dest = Join-Path $env:RUNNER_TEMP '安装 验收'
-          $zip = Join-Path $env:RUNNER_TEMP "candidate/$env:ZIP_NAME"
-          Expand-Archive -LiteralPath $zip -DestinationPath $dest
-          $bundle = Join-Path $dest 'B站投稿助手'
+          $zip = @(Get-ChildItem -LiteralPath "$env:RUNNER_TEMP/candidate" -File -Filter '*.zip')
+          if ($zip.Count -ne 1) { throw 'Expected one verified ZIP' }
+          Expand-Archive -LiteralPath $zip[0].FullName -DestinationPath $dest
+          $folders = @(Get-ChildItem -LiteralPath $dest -Directory)
+          if ($folders.Count -ne 1) { throw 'Expected one application directory' }
+          $bundle = $folders[0].FullName
           python -X utf8 .github/scripts/verify_portable.py $bundle $env:GITHUB_WORKSPACE "$env:RUNNER_TEMP/export"

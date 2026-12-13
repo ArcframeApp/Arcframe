@@ -72,6 +72,7 @@ def probe_video(path):
         raise PipelineError(str(exc)) from exc
 
 
+MP4_COPY_CODECS = ("aac", "ac3", "eac3", "mp3", "alac")
 AUDIO_BITRATES_KBPS = {"aac": (128, 192, 256, 320), "eac3": (384, 448, 640)}
 
 
@@ -499,7 +500,7 @@ class Pipeline:
         if cfg.get("audio") and not self.audio_stream and cfg["audio_mode"] != "none":
             raise PipelineError("外部音频文件不包含音轨")
         if self.audio_stream and cfg["audio_mode"] == "copy":
-            if self.audio_stream.get("codec_name") not in ("aac", "ac3", "eac3", "mp3", "alac"):
+            if self.audio_stream.get("codec_name") not in MP4_COPY_CODECS:
                 raise PipelineError("此音轨不能直接复制到 MP4，请选择 AAC 或 E-AC-3 编码")
         self._generate_atmos = False
         if cfg["audio_mode"] == "atmos_auto" or cfg["require_atmos"]:

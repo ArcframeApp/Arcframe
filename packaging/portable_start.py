@@ -21,14 +21,14 @@ def main():
     except Exception:
         detail = traceback.format_exc()
         try:
-            folder = Path(os.environ["LOCALAPPDATA"]) / "BiliVideoStudio"
+            folder = Path(os.environ["LOCALAPPDATA"]) / "Arcframe"
             folder.mkdir(parents=True, exist_ok=True)
             output = folder / "startup-error.txt"
             output.write_text(detail, encoding="utf-8")
             detail = f"启动记录已保存到 {output}"
         except OSError:
             pass
-        ctypes.windll.user32.MessageBoxW(None, "程序启动失败。\n" + detail, "B站投稿助手", 16)
+        ctypes.windll.user32.MessageBoxW(None, "程序启动失败。\n" + detail, "弧光 Arcframe", 16)
         return 1
     return 0
 

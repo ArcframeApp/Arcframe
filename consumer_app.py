@@ -1,6 +1,7 @@
 """Import media, review the output settings and explicitly start a desktop export."""
 import argparse
 from contextlib import ExitStack
+from dataclasses import dataclass
 from fractions import Fraction
 import json
 import os
@@ -29,22 +30,13 @@ from studio_controls import (ExportChoice, ShotList, action_icon, bar, button, l
                              timecode, STUDIO_STYLE)
 from edit_timeline import EditTimeline, MediaOverview
 from preview_player import PreviewPlayer
-from app_identity import app_icon, configure_application
+from app_identity import APP_NAME, app_icon, configure_application
 from bili_archive import prepared_inputs
 from consumer_audio import master_audio_plan
 from media_style import classify_video, INTERP_NAMES, SR_NAMES, STYLE_LABELS
-from consumer_picture import make_desktop_job, make_job, plan_picture
-from pipeline import AUDIO_BITRATES_KBPS, Pipeline, PipelineCancelled, find_tool
+from consumer_picture import make_desktop_job
+from pipeline import AUDIO_BITRATES_KBPS, MP4_COPY_CODECS, Pipeline, PipelineCancelled, find_tool
 from quality import inspect_audio, inspect_media, QualityError
-from remote_worker.client import active_profile
-
-
-def idle_location():
-    try:
-        profile = active_profile()
-    except (OSError, ValueError):
-        return "远端配对设置无法读取。"
-    return f"由已配对的工作站 {profile['host']} 制作，完成后自动取回。" if profile else "在本机制作，完成后可直接打开成片。"
 
 
 def choose_inputs(paths, cancel=None):
@@ -76,7 +68,7 @@ def choose_inputs(paths, cancel=None):
 
 def next_output(folder, video, master=False, *, title=None):
     stem = Path(video).stem
-    title = title or ("8K120_双杜比母版" if master else "B站投稿")
+    title = title or ("8K120_双杜比母版" if master else "弧光")
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     index = 1
@@ -127,14 +119,12 @@ class ExportThread(QThread):
     completed = pyqtSignal(str, object)
     failed = pyqtSignal(str)
 
-    def __init__(self, video, audio, destination, parent, *, original, options, bitrate=None, style_analysis=None):
+    def __init__(self, video, audio, destination, parent, *, options, bitrate=None, style_analysis=None):
         super().__init__(parent)
         self.video, self.audio, self.destination = video, audio, destination
-        self.original, self.options, self.bitrate = original, options, bitrate
+        self.options, self.bitrate = options, bitrate
         self.style_analysis = style_analysis
         self.cancel_event = threading.Event()
-        self.detached = threading.Event()
-        self.using_remote = False
         self.pipeline = None
 
     def cancel(self):
@@ -148,38 +138,19 @@ class ExportThread(QThread):
             info = inspect_media(video, ffprobe=find_tool("ffprobe"), cancel_event=self.cancel_event)
             if self.cancel_event.is_set():
                 raise PipelineCancelled("已取消")
-            submission = self.options is None
-            if submission:
-                output = next_output(self.destination, video)
-            else:
-                cfg = make_desktop_job(info, video, output="preview.mp4", audio=audio,
-                                       style_analysis=self.style_analysis, **self.options)
-                title = f"{cfg['width']}x{cfg['height']}_{cfg['target_fps'].replace('/', '-')}" + "fps"
+            cfg = make_desktop_job(info, video, output="preview.mp4", audio=audio,
+                                   style_analysis=self.style_analysis, **self.options)
+            title = f"{cfg['width']}x{cfg['height']}_{cfg['target_fps'].replace('/', '-')}fps"
+            if cfg["require_atmos"]:
+                title = "8K120_双杜比母版" if self.options == DEFAULTS else title + "_双杜比"
+            output = next_output(self.destination, video, title=title)
+            with tempfile.TemporaryDirectory(prefix="arcframe-", dir=output.parent) as scratch:
+                cfg.update(output=str(output), workspace=scratch)
                 if cfg["require_atmos"]:
-                    title = "8K120_双杜比母版" if self.options == DEFAULTS else title + "_双杜比"
-                output = next_output(self.destination, video, title=title)
-            profile = active_profile() if submission else None
-            if profile:
-                from remote_delivery import export
-                self.using_remote = True
-                self.plan_text.emit(f"使用远端工作站 {profile['host']}。成片将自动保存到所选文件夹。")
-                originals = [self.original] + ([audio] if audio else [])
-                result = export(profile, video, audio, originals, output, self.cancel_event,
-                                self.detached, self.stage_text.emit, self.progress_value.emit)
-                report = json.loads(Path(str(result) + ".quality.json").read_text(encoding="utf8"))
-                self.completed.emit(str(result), report)
-                return
-            with tempfile.TemporaryDirectory(prefix="bili-export-", dir=None if submission else output.parent) as scratch:
-                if submission:
-                    cfg = make_job(info, video, str(output), audio=audio, workspace=scratch)
-                    sound = self.submission_audio_plan(info, audio)
-                else:
-                    cfg.update(output=str(output), workspace=scratch)
-                    if cfg["require_atmos"]:
-                        cfg.update(dee_path=os.getenv("DOLBY_DEE_PATH", ""), dee_profile=os.getenv("DOLBY_DEE_PROFILE", ""))
-                    if self.bitrate is not None:
-                        cfg["audio_bitrate_kbps"] = self.bitrate
-                    sound = AUDIO_LABELS[cfg["audio_mode"]]
+                    cfg.update(dee_path=os.getenv("DOLBY_DEE_PATH", ""), dee_profile=os.getenv("DOLBY_DEE_PROFILE", ""))
+                if self.bitrate is not None:
+                    cfg["audio_bitrate_kbps"] = self.bitrate
+                sound = AUDIO_LABELS[cfg["audio_mode"]]
                 plan = cfg["picture_plan"]
                 self.plan_text.emit(plan["detail"] + "。\n" + sound)
                 self.stage_text.emit(f"{Path(video).name}　·　{cfg['width']} × {cfg['height']}　·　{plan['output_fps']} fps")
@@ -203,18 +174,6 @@ class ExportThread(QThread):
                 self.completed.emit(str(result), report)
         except Exception as exc:
             self.failed.emit("已保留素材和参数，可重新导出。" if self.cancel_event.is_set() else str(exc))
-
-    def submission_audio_plan(self, info, audio):
-        from consumer_audio import select_tracks
-        external = inspect_audio(audio, ffprobe=find_tool("ffprobe"), cancel_event=self.cancel_event) if audio else None
-        tracks = select_tracks(info["audio_streams"], external["audio_streams"] if external else None)
-        if not tracks:
-            return "视频没有声音，本次将生成静音投稿文件。"
-        if any(t["plan"].get("joc") for t in tracks):
-            return "检测到 Atmos，正在准备立体声和全景声两条音轨。"
-        if os.getenv("DOLBY_DEE_PATH") and os.getenv("DOLBY_DEE_PROFILE"):
-            return "正在准备主音轨，并尝试使用本机编码服务制作 Atmos。"
-        return "本次制作主音轨。素材未含可用 Atmos，本机也未配置全景声编码服务。"
 
 
 def result_lines(report, master=False, *, custom_audio=None):
@@ -257,7 +216,43 @@ def result_lines(report, master=False, *, custom_audio=None):
     return "\n".join(lines)
 
 
-DEFAULTS = dict(resolution="8k", fps="120", interpolation="auto", sr="auto", audio_mode="atmos_auto")
+@dataclass(frozen=True)
+class ExportPreset:
+    title: str
+    description: str
+    resolution: str
+    fps: str
+    interpolation: str = "auto"
+    sr: str = "auto"
+    audio_mode: str = "copy"
+    bitrate: int | None = None
+
+    def options(self):
+        return dict(resolution=self.resolution, fps=self.fps, interpolation=self.interpolation,
+                    sr=self.sr, audio_mode=self.audio_mode)
+
+
+PRESETS = {
+    "master": ExportPreset("8K 120 帧 · 双杜比", "杜比视界 8.4 + 杜比全景声。需要 JOC 音轨或已配置的 Atmos 编码器。",
+                           "8k", "120", audio_mode="atmos_auto"),
+    "master_copy": ExportPreset("8K 120 帧 · 原声", "自动匹配画面模型，保留原音轨。适合没有全景声的素材。",
+                                "8k", "120"),
+    "sport": ExportPreset("4K 120 帧 · 运动", "用 RIFE 4.25 补帧，自动选择超分模型。适合低于 120 帧的运动画面。",
+                          "4k", "120", interpolation="rife425"),
+    "cinema_dolby": ExportPreset("4K 60 帧 · 双杜比", "适合 4K 电视和家庭影院。需要 JOC 音轨或已配置的 Atmos 编码器。",
+                                 "4k", "60", audio_mode="atmos_auto"),
+    "standard": ExportPreset("4K 60 帧 · 通用", "按片源匹配插帧和超分模型，保留原音轨。适合日常视频。",
+                             "4k", "60"),
+    "animation": ExportPreset("4K 60 帧 · 二维动画", "RIFE 4.25 + AnimeSR v2。适合低于 60 帧、最高 1080p 的 8-bit SDR 动画。",
+                              "4k", "60", interpolation="rife425", sr="animesr_v2"),
+    "film": ExportPreset("4K 原帧率 · 电影", "只调整画面尺寸和色彩，保留原片的帧率与音轨。",
+                         "4k", "source"),
+    "light": ExportPreset("1080p 60 帧 · 轻量", "用 MCI 补帧，关闭神经网络超分，音频转为 AAC 192 kbps。",
+                          "1080p", "60", interpolation="mci", sr="off", audio_mode="aac", bitrate=192),
+    "native": ExportPreset("原尺寸原帧率 · 杜比视界", "沿用原片尺寸、帧率和音轨，输出杜比视界 8.4。按需重新编码。",
+                           "source", "source", sr="off"),
+}
+DEFAULTS = PRESETS["master"].options()
 AUDIO_LABELS = {
     "atmos_auto": "杜比全景声 · Atmos",
     "copy": "复制原音轨",
@@ -336,7 +331,7 @@ class FileCaption(PathLabel):
 class SubmissionWindow(QMainWindow):
     def __init__(self, destination=None):
         super().__init__()
-        self.setWindowTitle("8K 杜比工作站")
+        self.setWindowTitle(APP_NAME)
         self.setAcceptDrops(True)
         self.resize(1120, 660)
         self.settings = QSettings("DolbyWorkstationCommunity", "Dolby Workstation")
@@ -344,7 +339,7 @@ class SubmissionWindow(QMainWindow):
         remembered = self.settings.value("export/folder", "", type=str) if self.remember_folder else ""
         movies = QStandardPaths.writableLocation(QStandardPaths.MoviesLocation) or Path.home() / "Videos"
         self.destination = Path(destination or (remembered if remembered and Path(remembered).is_dir()
-                                                else Path(movies) / "B站投稿"))
+                                                else Path(movies) / "弧光"))
         self.soundtrack = ""
         self.exported = None
         self.worker = None
@@ -389,7 +384,7 @@ class SubmissionWindow(QMainWindow):
         logo = QLabel()
         logo.setPixmap(app_icon().pixmap(39, 39))
         row.addWidget(logo)
-        self.brand = label("8K 杜比工作站", "brand")
+        self.brand = label(APP_NAME, "brand")
         row.addWidget(self.brand)
         self.header_rule = line(True)
         row.addWidget(self.header_rule)
@@ -550,12 +545,12 @@ class SubmissionWindow(QMainWindow):
         self.controls.setContentsMargins(20, 14, 20, 9)
         self.controls.setSpacing(5)
         column.addLayout(self.controls)
-        self.preset = self.choice("参数预设", {
-            "master": "8K 120 帧 · 双杜比", "submission": "B站投稿", "custom": "自定义",
-        })
+        titles = {key: preset.title for key, preset in PRESETS.items()}
+        self.preset = self.choice("参数预设", {**titles, "custom": "自定义"})
         self.preset.setObjectName("preset")
         self.preset.setFixedHeight(39)
-        self.preset.setToolTip("手动编辑会切换为自定义。B 站预设只制作文件，不会上传。")
+        for key, preset in PRESETS.items():
+            self.preset.setItemData(self.preset.findData(key), preset.description, Qt.ToolTipRole)
         self.controls.addWidget(self.preset)
         self.parameters = QWidget()
         self.groups = QVBoxLayout(self.parameters)
@@ -646,7 +641,7 @@ class SubmissionWindow(QMainWindow):
         self.sound_grid.addWidget(self.bitrate_label, 2, 0)
         self.sound_grid.addWidget(self.bitrate, 2, 1)
         self.controls.addWidget(self.detail)
-        self.resolve_audio = button("", "", "使用原声或静音", self.use_source_audio, "import")
+        self.resolve_audio = button("", "", "应用建议的音频设置", self.use_source_audio, "import")
         self.controls.addWidget(self.resolve_audio, 0, Qt.AlignLeft)
         self.copy_error = button("", "复制错误详情", "复制错误详情",
                                  lambda: QApplication.clipboard().setText(self.error_text), "import")
@@ -1056,31 +1051,12 @@ class SubmissionWindow(QMainWindow):
             self.start_files([path], as_audio=True)
 
     def apply_preset(self):
-        preset = self.preset.currentData()
-        if preset != "custom":
-            for name, value in DEFAULTS.items():
+        preset = PRESETS.get(self.preset.currentData())
+        if preset:
+            for name, value in preset.options().items():
                 field = getattr(self, name)
                 with QSignalBlocker(field):
-                    if preset == "submission" and name in ("fps", "audio_mode"):
-                        field.addItem("投稿自动匹配" if name == "fps" else "投稿自动选轨", "submission")
-                        value = "submission"
                     field.setCurrentIndex(field.findData(value))
-        if preset != "submission":
-            # Translate the two automatic publishing choices into editable values.
-            for field in (self.fps, self.audio_mode):
-                index = field.findData("submission")
-                if index < 0:
-                    continue
-                with QSignalBlocker(field):
-                    if field.currentIndex() == index:
-                        if field is self.fps:
-                            rate = plan_picture(self.info)["target_fps"] if self.info else "source"
-                            value = rate if field.findData(rate) >= 0 else "source"
-                        else:
-                            silent = self.info and not (self.soundtrack or self.info.get("audio_streams"))
-                            value = "none" if silent else "copy"
-                        field.setCurrentIndex(field.findData(value))
-                    field.removeItem(index)
         self.refresh_settings()
 
     def settings_edited(self):
@@ -1090,8 +1066,6 @@ class SubmissionWindow(QMainWindow):
             self.refresh_settings()
 
     def desktop_options(self):
-        if self.preset.currentData() == "submission":
-            return None
         options = {name: getattr(self, name).currentData() for name in DEFAULTS}
         if options["resolution"] == "custom":
             options["resolution"] = f"{self.pixel_width.value()}x{self.pixel_height.value()}"
@@ -1101,63 +1075,52 @@ class SubmissionWindow(QMainWindow):
 
     def export_plan(self):
         options = self.desktop_options()
-        if options is None:
-            if not self.info:
-                return "按片源选择投稿帧率和音轨。" + idle_location()
-            cfg = plan_picture(self.info)
-            if cfg["picture_plan"].get("error"):
-                raise ValueError(cfg["picture_plan"]["error"])
-            sound = idle_location()
-        else:
-            mode = options["audio_mode"]
-            if not self.info:
-                if mode == "atmos_auto":
-                    return "杜比视界 8.4 + 杜比全景声\n需要原有的 JOC 音轨或已配置的 Atmos 编码器。"
-                return "本机导出杜比视界 8.4。选择视频后可预览导出规格。"
-            analysis = self.info.get("style_analysis") or {}
-            cfg = make_desktop_job(self.info, self.prepared_video, output="preview.mp4",
-                                   audio=self.soundtrack, style_analysis=analysis, **options)
-            plan = cfg["picture_plan"]
-            style = STYLE_LABELS[analysis.get("style", "unknown")]
-            motion = INTERP_NAMES[plan["interpolation"]]
-            enhancement = SR_NAMES[plan["sr_method"]] if plan["resize"] != "native" else "原尺寸"
-            notes = list(plan["model_notes"])
-            if (plan["interpolation"] == "rife425" and plan["source_fps"] == "24000/1001"
-                    and plan["output_fps"] == "120"):
-                notes.append("23.976 fps 原片选 119.88 fps 可用整倍数加速")
-            for field, method in ((self.interpolation, motion), (self.sr, enhancement)):
-                if field.currentData() == "auto":
-                    field.setItemText(0, "自动   ·   " + method)
-            selected = f"{style}   ·   {motion}   /   {enhancement}"
-            if options["interpolation"] == options["sr"] == "auto" and analysis.get("samples"):
-                selected = f"{style}   ·   {analysis.get('votes', 0)} / {analysis['samples']} 帧判断一致"
-            if analysis.get("reason") and "auto" in (options["interpolation"], options["sr"]):
-                notes.append(analysis["reason"])
-            if notes:
-                selected += "\n" + "。".join(notes)
-            self.model_hint.setText(selected)
-            samples = analysis.get("samples", 0)
-            tip = analysis.get("reason") or f"本机抽取 {samples} 帧，{analysis.get('votes', 0)} 帧判断一致。"
-            self.model_hint.setToolTip(tip + " 手选模型优先。")
-            self.model_hint.setVisible(bool(notes) or "auto" in (options["interpolation"], options["sr"]))
-            source = self.audio_info if self.soundtrack else self.info
-            if mode != "none" and not source.get("audio_streams"):
-                raise ValueError("素材没有音轨。请添加独立音轨，或将音频设为「静音」。")
-            if mode == "atmos_auto":
-                if master_audio_plan(source, self.soundtrack, "")["action"] == "copy_joc":
-                    sound = "保留 Atmos 原音轨"
-                elif os.getenv("DOLBY_DEE_PATH") and os.getenv("DOLBY_DEE_PROFILE"):
-                    sound = "编码 Atmos"
-                else:
-                    raise ValueError("未检测到 Atmos。请添加 JOC 音轨或配置 Atmos 编码器。")
+        mode = options["audio_mode"]
+        if not self.info:
+            preset = PRESETS.get(self.preset.currentData())
+            return preset.description if preset else "本机导出杜比视界 8.4。选择视频后可预览导出规格。"
+        analysis = self.info.get("style_analysis") or {}
+        cfg = make_desktop_job(self.info, self.prepared_video, output="preview.mp4",
+                               audio=self.soundtrack, style_analysis=analysis, **options)
+        plan = cfg["picture_plan"]
+        style = STYLE_LABELS[analysis.get("style", "unknown")]
+        motion = INTERP_NAMES[plan["interpolation"]]
+        enhancement = SR_NAMES[plan["sr_method"]] if plan["resize"] != "native" else "原尺寸"
+        notes = list(plan["model_notes"])
+        if (plan["interpolation"] == "rife425" and plan["source_fps"] == "24000/1001"
+                and plan["output_fps"] == "120"):
+            notes.append("23.976 fps 原片选 119.88 fps 可用整倍数加速")
+        for field, method in ((self.interpolation, motion), (self.sr, enhancement)):
+            if field.currentData() == "auto":
+                field.setItemText(0, "自动   ·   " + method)
+        selected = f"{style}   ·   {motion}   /   {enhancement}"
+        if options["interpolation"] == options["sr"] == "auto" and analysis.get("samples"):
+            selected = f"{style}   ·   {analysis.get('votes', 0)} / {analysis['samples']} 帧判断一致"
+        if analysis.get("reason") and "auto" in (options["interpolation"], options["sr"]):
+            notes.append(analysis["reason"])
+        if notes:
+            selected += "\n" + "。".join(notes)
+        self.model_hint.setText(selected)
+        samples = analysis.get("samples", 0)
+        tip = analysis.get("reason") or f"本机抽取 {samples} 帧，{analysis.get('votes', 0)} 帧判断一致。"
+        self.model_hint.setToolTip(tip + " 手选模型优先。")
+        self.model_hint.setVisible(bool(notes) or "auto" in (options["interpolation"], options["sr"]))
+        source = self.audio_info if self.soundtrack else self.info
+        if mode != "none" and not source.get("audio_streams"):
+            raise ValueError("素材没有音轨。请添加独立音轨，或将音频设为「静音」。")
+        if mode == "copy" and source["audio_streams"][0].get("codec_name") not in MP4_COPY_CODECS:
+            raise ValueError("此音轨不能直接复制到 MP4，请选择 AAC 或 E-AC-3 编码")
+        if mode == "atmos_auto":
+            if master_audio_plan(source, self.soundtrack, "")["action"] == "copy_joc":
+                sound = "保留 Atmos 原音轨"
+            elif os.getenv("DOLBY_DEE_PATH") and os.getenv("DOLBY_DEE_PROFILE"):
+                sound = "编码 Atmos"
             else:
-                sound = AUDIO_LABELS[mode]
-                if mode in AUDIO_BITRATES_KBPS:
-                    sound += " " + self.bitrate.currentText()
-        if options is None:
-            self.model_hint.setText("B 站投稿预设仅生成文件，不会自动上传。")
-            self.model_hint.setToolTip("手动修改画面或音频后，切换至本机自定义导出。")
-            self.model_hint.show()
+                raise ValueError("未检测到 Atmos。请添加 JOC 音轨或配置 Atmos 编码器。")
+        else:
+            sound = AUDIO_LABELS[mode]
+            if mode in AUDIO_BITRATES_KBPS:
+                sound += " " + self.bitrate.currentText()
         rate = float(Fraction(cfg["target_fps"]))
         return f"{cfg['width']} × {cfg['height']} · {rate:g} fps · 杜比视界 8.4\n{sound}"
 
@@ -1165,7 +1128,10 @@ class SubmissionWindow(QMainWindow):
         if self.worker or self.probe or not self.info:
             return
         source = self.audio_info if self.soundtrack else self.info
-        mode = "copy" if source.get("audio_streams") else "none"
+        if self.audio_mode.currentData() == "copy" and source.get("audio_streams"):
+            mode = "aac"
+        else:
+            mode = "copy" if source.get("audio_streams") else "none"
         self.audio_mode.setCurrentIndex(self.audio_mode.findData(mode))
 
     def show_dock(self, visible):
@@ -1177,6 +1143,8 @@ class SubmissionWindow(QMainWindow):
         self.dimensions.setVisible(self.resolution.currentData() == "custom")
         self.custom_fps.setVisible(self.fps.currentData() == "custom")
         mode = self.audio_mode.currentData()
+        preset = PRESETS.get(self.preset.currentData())
+        self.preset.setToolTip(preset.description if preset else "在下方自由调整参数，或点右上角恢复默认预设。")
         rates = AUDIO_BITRATES_KBPS.get(mode, ())
         self.bitrate.setVisible(bool(rates))
         self.bitrate_label.setVisible(bool(rates))
@@ -1186,6 +1154,9 @@ class SubmissionWindow(QMainWindow):
                 for rate in rates:
                     self.bitrate.addItem(f"{rate} kbps", rate)
                 self.bitrate.setCurrentIndex(len(rates) - 1)
+        if preset and preset.bitrate is not None:
+            with QSignalBlocker(self.bitrate):
+                self.bitrate.setCurrentIndex(self.bitrate.findData(preset.bitrate))
         self.exported = None
         self.error_text = ""
         self.primary.setText("导入")
@@ -1194,7 +1165,7 @@ class SubmissionWindow(QMainWindow):
         self.next_video.hide()
         self.folder.hide()
         self.copy_error.hide()
-        self.add_sound.setText("移除音轨" if self.soundtrack else "添加音轨" if not self.video_path else "原片音轨")
+        self.add_sound.setText("移除音轨" if self.soundtrack else "添加音轨" if not (self.info or {}).get("audio_streams") else "原片音轨")
         self.add_sound.setToolTip("移除独立音轨" if self.soundtrack else "添加独立音轨")
         self.add_sound.setLayoutDirection(Qt.RightToLeft)
         self.add_sound.setIconSize(QSize(14, 14))
@@ -1221,7 +1192,7 @@ class SubmissionWindow(QMainWindow):
         elif self.soundtrack:
             self.message.setPath(f"已选音轨《{Path(self.soundtrack).name}》，请拖入视频。")
         else:
-            self.message.setText("可同时拖入音轨，也支持 B 站离线 ZIP")
+            self.message.setText("可同时拖入独立音轨，或导入离线视频 ZIP")
         self.problem = ""
         self.resolve_audio.hide()
         self.model_hint.hide()
@@ -1243,6 +1214,9 @@ class SubmissionWindow(QMainWindow):
             if self.problem.startswith(("未检测到 Atmos", "素材没有音轨")):
                 silent = self.problem.startswith("素材没有音轨")
                 self.resolve_audio.setText("改为静音" if silent else "改用原音轨")
+                self.resolve_audio.show()
+            elif self.problem.startswith("此音轨不能直接复制"):
+                self.resolve_audio.setText("改用 AAC")
                 self.resolve_audio.show()
             self.detail.setText(self.problem)
         self.export_button.setToolTip(self.problem or "开始导出")
@@ -1358,7 +1332,7 @@ class SubmissionWindow(QMainWindow):
         options = self.desktop_options()
         bitrate = self.bitrate.currentData() if self.audio_mode.currentData() in AUDIO_BITRATES_KBPS else None
         job = ExportThread(self.prepared_video, self.soundtrack, self.destination, self,
-                           original=self.video_path, options=options, bitrate=bitrate,
+                           options=options, bitrate=bitrate,
                            style_analysis=self.info.get("style_analysis"))
         self.worker = job
         self.exported = None
@@ -1397,13 +1371,10 @@ class SubmissionWindow(QMainWindow):
         self.exported = Path(path)
         self.model_hint.hide()
         self.show_dock(True)
-        options = self.desktop_options()
-        audio = options["audio_mode"] if options else None
+        audio = self.audio_mode.currentData()
         self.heading.setText("导出完成")
         self.message.setPath(self.exported.name)
         detail = result_lines(report, audio == "atmos_auto", custom_audio=audio)
-        if options is None:
-            detail += "\n投稿时请按成片音轨选择音质选项，最终标识以 B站转码结果为准。"
         self.detail.setStyleSheet("")
         self.detail.setText(detail)
         self.primary.setText("播放成片")
@@ -1459,11 +1430,7 @@ class SubmissionWindow(QMainWindow):
             event.ignore()
         elif self.worker:
             self.closing = True
-            if self.worker.using_remote:
-                self.worker.detached.set()
-                self.message.setText("正在保存远端任务，稍后可再次拖入素材取回。")
-            else:
-                self.stop_work()
+            self.stop_work()
             event.ignore()
         else:
             self.clear_preview()
@@ -1472,7 +1439,7 @@ class SubmissionWindow(QMainWindow):
 
 
 def main(argv=None):
-    opts = argparse.ArgumentParser(description="8K 杜比工作站")
+    opts = argparse.ArgumentParser(description=APP_NAME)
     opts.add_argument("files", nargs="*")
     opts.add_argument("--output-dir")
     opts.add_argument("--smoke", action="store_true", help=argparse.SUPPRESS)

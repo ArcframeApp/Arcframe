@@ -1,7 +1,7 @@
 @echo off
 setlocal
 chcp 65001 >nul 2>&1
-title 8K Dolby Workstation
+title Arcframe
 pushd "%~dp0"
 if errorlevel 1 exit /b 1
 if not exist "%~dp0.venv\Scripts\python.exe" goto bootstrap
