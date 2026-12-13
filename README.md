@@ -6,11 +6,15 @@
 
 完整解压 ZIP，双击 **B站投稿助手.exe**。下图展示当前源码的单页界面，已发布的 [v3.3.0 界面实录](https://github.com/a13718434469/8K-Dolby-Workstation/releases/download/v3.3.0/workstation-ui.mp4) 仍为双标签版。
 
-**拖入视频 → 调整参数 → 点击「开始导出」。** 默认输出 8K、120 fps、杜比视界 8.4 和杜比全景声。导入时会分析素材并生成原片预览。悬停可查看缩略图，点击或拖动时间轴可定位画面，按住预览可放大。预览位置不改变导出范围。右侧显示实际匹配的模型。没有全景声音轨和编码器时，可点「改用原音轨」保留原声。
+**拖入视频或按 Ctrl+O 导入，确认右侧参数后点「开始导出」。** 默认输出 8K、120 fps、杜比视界 8.4 和杜比全景声。全景声需要合规的 E-AC-3 JOC 音轨或已配置的授权编码器。普通音轨可点「改用原音轨」保留原声。
 
-![在单页预览《Hero》，自动匹配插帧与超分模型，调整至 4K 60 fps](docs/desktop/workstation.gif)
+![在工作站中浏览《逆风》的镜头、展开音量条并调整导出参数](docs/desktop/workstation.gif)
 
-动图中的二维选段取自 [《Hero》](https://commons.wikimedia.org/wiki/File:HERO_-_Blender_Open_Movie-full_movie.webm)，© 2018 Blender Foundation / Daniel Martínez Lara，[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)。示例对原片进行了节选、裁切、缩放和时序调整。
+界面实录使用为本项目生成的虚构短片《逆风》分镜与合成测试音，演示选择「复制原音轨」。
+
+- 点左侧镜头或拖动下方时间线定位原片。超过 3 分钟的素材会自动切换到等距采样。未检测到切镜时，也可点击「镜头」旁的按钮切换到采样视图。定位和缩放不影响导出范围。
+- 用画面下方的播放条播放、暂停或逐帧查看。点扬声器展开音量条，只调整试听音量。右上角可放大画面，按 Esc 退出专注预览。
+- 右侧可调整分辨率、帧率、插帧、超分和音频。自动匹配会显示计划使用的模型。
 
 | 导出设置 | 可选参数 |
 | --- | --- |
@@ -45,7 +49,7 @@
 
 [下载原片](https://github.com/a13718434469/8K-Dolby-Workstation/releases/download/v3.3.0/big-buck-bunny-source.mp4) · [下载 8K120 成片](https://github.com/a13718434469/8K-Dolby-Workstation/releases/download/v3.3.0/big-buck-bunny-8k120.mp4) · [逐帧核验及复现方法](docs/comparison/README.md)
 
-原片第 24 帧与成片第 120 帧同在 1.000 秒切镜。成片有 300 帧 Dolby Vision 8.4 亮度元数据，保留影片原始 AAC 音轨。动画及界面示例画面 © 2008 Blender Foundation，节选、超分与色调映射由本项目完成。[素材授权与署名](docs/comparison/NOTICE.md)
+原片第 24 帧与成片第 120 帧同在 1.000 秒切镜。成片有 300 帧 Dolby Vision 8.4 亮度元数据，保留影片原始 AAC 音轨。对比动画 © 2008 Blender Foundation，节选、超分与色调映射由本项目完成。[素材授权与署名](docs/comparison/NOTICE.md)
 
 **细线、遮挡和连续切镜**另有一段带 120 Hz 运动真值的测试片，可查看误差最大的插值帧，并对照两台机器的实测耗时、显存和临时空间。[运动测试与硬件实测](https://github.com/a13718434469/8K-Dolby-Workstation/blob/v3.3.0/docs/comparison-lab/README.md) · [测试原片](https://github.com/a13718434469/8K-Dolby-Workstation/releases/download/v3.3.0/motion-lab-source.mp4) · [8K120 输出](https://github.com/a13718434469/8K-Dolby-Workstation/releases/download/v3.3.0/motion-lab-8k120.mp4)
 
@@ -84,7 +88,7 @@ python cli.py --master-8k120 -i assets/preview-24fps.mp4 --plan
 
 适合放大的 8-bit SDR 素材会优先调用官方预训练的 [Real-ESRGAN x4plus](https://github.com/xinntao/Real-ESRGAN) 进行 4 倍模型推理，再适配 8K 画布。便携版内置推理程序及权重。结果页显示实际使用的方法；模型推测出的纹理与原始拍摄细节可能有差异。已调色的 HDR / 杜比视界素材使用高精度处理，保留原有色彩信息。
 
-桌面版默认将成片放在系统「视频」目录下的 `B站投稿` 文件夹。底栏显示实际路径，点「更改位置」后会记住所选目录。如果该目录已失效，下次启动将恢复默认位置。启动参数 `--output-dir` 只覆盖本次运行。完成后可播放成片或打开文件夹。「B站投稿」预设仅制作文件，发布需自行在创作中心完成。
+桌面版默认将成片放在系统「视频」目录下的 `B站投稿` 文件夹。底栏显示实际路径，点「保存到」后会记住所选目录。如果该目录已失效，下次启动将恢复默认位置。启动参数 `--output-dir` 只覆盖本次运行。完成后可播放成片或打开文件夹。「B站投稿」预设仅制作文件，发布需自行在创作中心完成。
 
 便携版附带运行时、FFmpeg、dovi_tool、Real-ESRGAN 和 FlashSR。开发者可用 `run.bat` 打开单页导出界面，或用 `main.py` 打开高级工作站。
 

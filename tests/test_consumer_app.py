@@ -131,6 +131,29 @@ def exercise(case, directory):
             wait_for(lambda: w.preview_process is None)
             assert w.timeline.confirmed == 0 and w.stage.source == first
             assert not calls and w.worker is None
+            transport = w.stage.transport
+            assert transport.isVisible() and transport.play.isVisible()
+            QTest.mouseClick(transport.sound, Qt.LeftButton)
+            wait_for(lambda: transport.volume.isVisible())
+            transport.volume.setValue(0)
+            QTest.mouseClick(transport.play, Qt.LeftButton)
+            wait_for(lambda: w.timeline.confirmed > .04)
+            QTest.mouseClick(transport.play, Qt.LeftButton)
+            assert not w.player.playing
+            QTest.mouseClick(transport.sound, Qt.LeftButton)
+            wait_for(lambda: not transport.volume.isVisible())
+            w.shot_mode.click()
+            assert w.shots.count() == 10 and w.timeline.duration == 1.
+            w.shots.choose(w.shots.item(3))
+            wait_for(lambda: w.preview_process is None)
+            assert abs(w.timeline.confirmed - .3) < .01 and not calls
+            w.zoom.setValue(35)
+            assert w.timeline.zoom == 8.
+            w.zoom.setValue(0)
+            w.expand.click()
+            assert not w.inspector.isVisible()
+            w.exit_focus()
+            assert w.inspector.isVisible()
             QTest.mouseClick(w.export_button, Qt.LeftButton)
             wait_for(lambda: w.worker is None)
             assert w.error_text and not calls and Path(w.video_path) == expected
@@ -247,6 +270,7 @@ def exercise(case, directory):
             assert w.primary.isVisible() and not w.bar.isVisible()
             assert Path(w.video_path) == source and Path(w.soundtrack) == audio
             assert w.export_button.isEnabled() and w.preset.currentData() == "submission"
+            wait_for(lambda: all(frame is not None for frame in w.timeline.frames))
             gate.clear()
             QTest.mouseClick(w.export_button, Qt.LeftButton)
             w.set_progress(5)
@@ -259,6 +283,7 @@ def exercise(case, directory):
         assert "60 fps" in w.detail.text() and "8.4" in w.detail.text()
         if case == "picker":
             assert "无音轨" in w.detail.text()
+            wait_for(lambda: all(frame is not None for frame in w.timeline.frames))
             saved, detail = w.exported, w.detail.text()
             with patch.object(ui.QFileDialog, "getOpenFileNames", return_value=([], "")) as picker:
                 QTest.keyClick(w, Qt.Key_O, Qt.ControlModifier)
@@ -269,9 +294,9 @@ def exercise(case, directory):
             w.resize(520, 450)
             long_name = "a" * 180 + ".mp4"
             w.done(str(output / long_name), {})
-            QApplication.processEvents()
             viewport = w.centralWidget()
-            assert viewport.widget().width() == viewport.viewport().width()
+            # A vertical scrollbar can resize the viewport on the next Qt layout pass.
+            wait_for(lambda: viewport.widget().width() == viewport.viewport().width())
             assert w.preset.parentWidget().rect().contains(w.preset.geometry())
             assert w.message.toolTip() == long_name and w.message.text().endswith(".mp4")
             assert "…" in w.message.text()

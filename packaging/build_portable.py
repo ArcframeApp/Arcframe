@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -51,7 +52,8 @@ APP_FILES = (
     "consumer_app.py", "glass_ui.py", "consumer_audio.py", "consumer_picture.py", "pipeline.py", "quality.py", "app_identity.py", "cli.py", "dolby_analysis.py",
     "hdr_remaster.py", "hires_audio.py", "atmos_cloud.py", "atmos_encoding.py", "flashsr_official.py",
     "ai_audio.py", "install_audio_model.py", "music_sr.py", "music_sr_backend.py", "dolby_opencl.py",
-    "video_sr.py", "assets/app.svg", "assets/studio-frame.jpg", "docs/desktop/workstation.gif",
+    "video_sr.py", "assets/app.svg", "docs/desktop/workstation.gif",
+    "preview_player.py", "edit_timeline.py", "studio_controls.py",
     "media_style.py", "rife425_engine.py", "animesr_engine.py", "third_party/style/NOTICE.md",
     "third_party/animesr/LICENSE", "third_party/animesr/README.md", "third_party/animesr/vsr_arch.py",
     "third_party/animesr/export_onnx.py", "third_party/rife425/LICENSE.ncnn",
@@ -67,9 +69,11 @@ PACKAGES = (
     "PyQt5", "PyQt5-Qt5", "PyQt5-sip", "coloredlogs", "humanfriendly", "flatbuffers", "packaging",
     "protobuf", "sympy", "mpmath", "pyopencl", "pytools", "platformdirs", "siphash24", "typing_extensions",
 )
-QT_MODULES = {"__init__.py", "QtCore.pyd", "QtGui.pyd", "QtWidgets.pyd", "QtSvg.pyd", "sip.pyd"}
+QT_MODULES = {"__init__.py", "QtCore.pyd", "QtGui.pyd", "QtWidgets.pyd", "QtSvg.pyd",
+              "QtNetwork.pyd", "QtMultimedia.pyd", "sip.pyd"}
 QT_DLLS = {x + ".dll" for x in (
-    "Qt5Core", "Qt5Gui", "Qt5Widgets", "Qt5Svg", "Qt5PrintSupport", "libEGL", "libGLESv2",
+    "Qt5Core", "Qt5Gui", "Qt5Widgets", "Qt5Svg", "Qt5PrintSupport", "Qt5Network", "Qt5Multimedia",
+    "libEGL", "libGLESv2",
     "d3dcompiler_47", "opengl32sw", "msvcp140", "msvcp140_1", "msvcp140_2", "vcruntime140", "vcruntime140_1",
 )}
 
@@ -113,7 +117,7 @@ def include_part(relative):
         if parts[:3] == ("PyQt5", "Qt5", "bin"):
             return relative.name in QT_DLLS
         if parts[:3] == ("PyQt5", "Qt5", "plugins"):
-            return (parts[3] in ("imageformats", "iconengines", "styles")
+            return (parts[3] in ("imageformats", "iconengines", "styles", "audio")
                     or relative.name in ("qwindows.dll", "qoffscreen.dll", "qminimal.dll"))
         if parts[:3] == ("PyQt5", "Qt5", "translations"):
             return relative.name in ("qt_zh_CN.qm", "qtbase_zh_CN.qm")
@@ -231,6 +235,41 @@ def install_models(out, model_dir, sources):
     }
 
 
+def windows_icon(path):
+    """Render the same SVG artwork and sizes used by the Qt window and taskbar."""
+    from PyQt5.QtCore import QBuffer, QIODevice
+    from PyQt5.QtWidgets import QApplication
+
+    sys.path.insert(0, str(ROOT))
+    try:
+        from app_identity import app_icon
+    finally:
+        sys.path.pop(0)
+
+    # Keep the application alive for the lifetime of the pixmaps.
+    _app = QApplication.instance() or QApplication(["build", "-platform", "offscreen"])
+    icon = app_icon()
+    sizes = sorted({s.width() for s in icon.availableSizes() if 0 < s.width() <= 256})
+    if not {16, 32, 48, 256}.issubset(sizes):
+        raise RuntimeError("Could not render the app icon from assets/app.svg")
+
+    # ICO accepts PNG images. A zero width/height byte represents 256 pixels.
+    directory = bytearray(struct.pack("<HHH", 0, 1, len(sizes)))
+    payload = bytearray()
+    for size in sizes:
+        image = icon.pixmap(size, size).toImage()
+        if image.width() != size or image.height() != size:
+            raise RuntimeError(f"Unexpected pixel size for the {size}px app icon")
+        buffer = QBuffer()
+        if not buffer.open(QIODevice.WriteOnly) or not image.save(buffer, "PNG"):
+            raise RuntimeError(f"Could not encode the {size}px app icon")
+        png = bytes(buffer.data())
+        offset = 6 + 16 * len(sizes) + len(payload)
+        directory.extend(struct.pack("<BBBBHHII", size % 256, size % 256, 0, 0, 1, 32, len(png), offset))
+        payload.extend(png)
+    path.write_bytes(directory + payload)
+
+
 def install_app(out, icon, extra, model_dir=None):
     app = out / "app"
     for name in APP_FILES:
@@ -271,8 +310,7 @@ def install_app(out, icon, extra, model_dir=None):
     csc = Path(os.environ["WINDIR"]) / "Microsoft.NET" / "Framework64" / "v4.0.30319" / "csc.exe"
     cmd = [str(csc), "/nologo", "/target:winexe", "/platform:x64", "/optimize+", "/utf8output",
            "/reference:System.Windows.Forms.dll", "/out:" + str(out / (NAME + ".exe"))]
-    if icon:
-        cmd.append("/win32icon:" + str(icon.resolve()))
+    cmd.append("/win32icon:" + str(icon.resolve()))
     subprocess.run([*cmd, str(HERE / "Launcher.cs")], check=True)
     (out / "使用说明.txt").write_text(
         "完整解压后双击“B站投稿助手.exe”。选取或拖入视频，确认分辨率、帧率、超分、音频和保存位置，再点击“开始导出”。\n"
@@ -288,7 +326,7 @@ def main():
     parser.add_argument("--output", type=Path, required=True, help="new directory for the portable application")
     parser.add_argument("--cache", type=Path, required=True)
     parser.add_argument("--ffmpeg-bin", type=Path, required=True)
-    parser.add_argument("--icon", type=Path)
+    parser.add_argument("--icon", type=Path, help="Custom Windows ICO, defaults to assets/app.svg")
     parser.add_argument("--model-dir", type=Path, help="Optional tools directory with the complete animation model set")
     parser.add_argument("--directml-wheel", type=Path, help="Optional pinned DirectML wheel in place of CPU-only ONNX Runtime")
     parser.add_argument("--extra-source", action="append", default=[])
@@ -313,7 +351,12 @@ def main():
     if args.directml_wheel:
         install_directml(out, args.directml_wheel)
     if not args.prepare_only:
-        install_app(out, args.icon, args.extra_source, args.model_dir)
+        with tempfile.TemporaryDirectory(dir=cache) as staging:
+            icon = args.icon
+            if icon is None:
+                icon = Path(staging) / "workstation.ico"
+                windows_icon(icon)
+            install_app(out, icon, args.extra_source, args.model_dir)
         if args.zip:
             if args.zip.exists():
                 parser.error("ZIP already exists")

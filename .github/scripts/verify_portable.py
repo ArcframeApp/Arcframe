@@ -18,12 +18,18 @@ def main(bundle, source, result):
     result.mkdir(parents=True, exist_ok=False)
     app = bundle / "app"
     # Check text after normalizing checkout line endings on Windows.
-    for filename in ("cli.py", "consumer_app.py", "glass_ui.py", "consumer_picture.py", "pipeline.py"):
+    for filename in ("cli.py", "consumer_app.py", "glass_ui.py", "consumer_picture.py", "pipeline.py",
+                     "app_identity.py", "assets/app.svg", "preview_player.py", "edit_timeline.py",
+                     "studio_controls.py"):
         if (app / filename).read_text("utf-8") != (source / filename).read_text("utf-8"):
             raise ValueError(f"Packaged source differs from release tag: {filename}")
-    frame = Path("assets/studio-frame.jpg")
-    if (app / frame).read_bytes() != (source / frame).read_bytes():
-        raise ValueError(f"Packaged studio image differs from release tag: {frame}")
+    # Exercise the isolated Qt bindings even on Windows CI hosts without an audio endpoint.
+    audio = bundle / "runtime/site-packages/PyQt5/Qt5/plugins/audio"
+    for plugin in ("qtaudio_windows.dll", "qtaudio_wasapi.dll"):
+        if not (audio / plugin).is_file():
+            raise ValueError(f"Missing audio plugin: {plugin}")
+    subprocess.run([bundle / "runtime" / "python.exe", "-B", "-c",
+                    "from PyQt5.QtMultimedia import QAudioOutput"], cwd=result, check=True, timeout=60)
 
     # Ordinary double-click entry, including native Qt platform and embedded Python.
     subprocess.run([bundle / "B站投稿助手.exe", "--smoke"], cwd=result, check=True, timeout=90)

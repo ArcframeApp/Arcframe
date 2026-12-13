@@ -8,13 +8,13 @@ Extract the ZIP and launch **B站投稿助手.exe**. The capture below shows the
 
 **Drop a video, review settings, then click 开始导出 (Start export).** Importing a file loads a preview. The default local export targets 8K at 120 fps with Dolby Vision 8.4 and Dolby Atmos. Atmos requires a verified E-AC-3 JOC track or a configured licensed encoder. Choose 复制原音轨 to retain ordinary source audio.
 
-Hover over the filmstrip to preview a sample, click or drag to inspect a time, and hold the picture to magnify it. Seeking leaves the full export range intact. The model selectors show the actual automatic choices.
+Use Ctrl+O to import a file. Select a shot or drag the timeline to seek through the source. Clips over three minutes switch to evenly spaced samples. If no cuts are detected, use the button beside 镜头 to switch to samples. Use the floating controls to play, pause and step through frames. Click the speaker to adjust preview volume. Press Esc to leave the expanded viewer. Seeking, zoom and preview volume leave the export unchanged.
 
-The desktop app saves to `B站投稿` under the system Videos folder by default. Use 更改位置 in the footer to remember another folder. An unavailable folder falls back to the default on launch. The `--output-dir` option only applies to the current session. The Bilibili preset produces a local file for manual submission.
+The desktop app saves to `B站投稿` under the system Videos folder by default. Use 保存到 in the footer to remember another folder. An unavailable folder falls back to the default on launch. The `--output-dir` option only applies to the current session. The Bilibili preset produces a local file for manual submission.
 
-![Desktop preview showing the source filmstrip, automatic models and output settings](docs/desktop/workstation.gif)
+![Browsing shots, expanding the volume control and adjusting output settings](docs/desktop/workstation.gif)
 
-The desktop demo uses a cropped, rescaled and retimed excerpt from [Hero](https://commons.wikimedia.org/wiki/File:HERO_-_Blender_Open_Movie-full_movie.webm), © 2018 Blender Foundation / Daniel Martínez Lara, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+The desktop recording uses generated storyboard frames for a fictional film, 逆风, and a synthetic test track. The demo keeps the original audio.
 
 - Choose a standard size, follow the source or enter even dimensions. Pick a frame rate or enter a custom value up to 240 fps within the pixel-rate limit (120 fps at 8K).
 - Choose interpolation and super-resolution independently. The full model build classifies up to five samples locally. Automatic selection favors [RIFE 4.25](third_party/rife425/README.md) and [AnimeSR v2](third_party/animesr/README.md) for 2D animation, RIFE and Real-ESRGAN for 3D renders, and FFmpeg MCI and Real-ESRGAN for live action or uncertain footage.

@@ -1,14 +1,14 @@
 """Qt optics for the workstation monitor and its on-image transport."""
 import ctypes
-import math
 import sys
 from functools import lru_cache
-from pathlib import Path
 
 import numpy as np
 from PyQt5.QtCore import QEvent, QEasingCurve, QPoint, QRectF, QSize, Qt, QVariantAnimation, pyqtSignal
-from PyQt5.QtGui import QColor, QFontMetrics, QIcon, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
-from PyQt5.QtWidgets import QApplication, QComboBox, QPushButton, QWidget
+from PyQt5.QtGui import QColor, QImage, QLinearGradient, QPainter, QPainterPath, QPen
+from PyQt5.QtWidgets import QApplication, QSlider, QWidget
+
+from studio_controls import action_icon, button
 
 
 def _motion_enabled():
@@ -58,40 +58,6 @@ def _stroke(painter, path, color, width):
     painter.drawPath(path)
 
 
-@lru_cache(maxsize=32)
-def action_icon(name, dark=False):
-    glyphs = {
-        "swap": ((2, 5, 13, 5, 10, 2), (14, 11, 3, 11, 6, 14)),
-        "export": ((8, 10, 8, 2), (4.5, 5.5, 8, 2, 11.5, 5.5), (2, 10, 2, 14, 14, 14, 14, 10)),
-        "sound": ((2, 7, 2, 10), (5, 4, 5, 13), (8, 2, 8, 15), (11, 5, 11, 12), (14, 7, 14, 10)),
-        "image": ((1, 3, 15, 3, 15, 13, 1, 13, 1, 3), (4, 6, 4, 8), (4, 6, 6, 6), (12, 10, 10, 10, 12, 10, 12, 8)),
-        "clock": ((8, 4, 8, 8, 11, 10),),
-        "frames": ((1, 11, 1, 3, 11, 3), (5, 6, 15, 6, 15, 13, 5, 13, 5, 6)),
-        "scale": ((1, 6, 1, 2, 5, 2), (11, 2, 15, 2, 15, 6), (1, 10, 1, 14, 5, 14), (11, 14, 15, 14, 15, 10)),
-        "import": ((8, 2, 8, 10), (5, 7, 8, 10, 11, 7), (2, 11, 2, 14, 14, 14, 14, 11)),
-        "play": ((5, 3, 13, 8, 5, 13, 5, 3),),
-        "folder": ((2, 12, 2, 4, 6, 4, 8, 6, 14, 6), (2, 13, 4, 8, 15, 8, 13, 13, 2, 13)),
-        "mark": ((2, 4, 11, 2, 13, 9, 4, 11, 2, 4), (4, 14, 15, 11), (6, 5, 9, 6, 6.7, 8, 6, 5)),
-    }
-    pix = QPixmap(64, 64)
-    pix.fill(Qt.transparent)
-    p = QPainter(pix)
-    p.setRenderHint(QPainter.Antialiasing)
-    p.scale(4, 4)
-    p.setPen(QPen(QColor("#10212e" if dark else "#f5f8ff"), 1.35, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-    if name == "clock":
-        p.drawEllipse(QRectF(1.5, 1.5, 13, 13))
-    for points in glyphs[name]:
-        line = QPainterPath()
-        line.moveTo(*points[:2])
-        for i in range(2, len(points), 2):
-            line.lineTo(*points[i:i + 2])
-        p.drawPath(line)
-    p.end()
-    pix.setDevicePixelRatio(4)
-    return QIcon(pix)
-
-
 @lru_cache(maxsize=5)
 def _lens_map(width, height, radius):
     """Displacement along the rounded surface normal, strongest just inside its rim."""
@@ -104,7 +70,7 @@ def _lens_map(width, height, radius):
     distance = corner_len + np.minimum(np.maximum(qx, qy), 0) - radius
     nx = np.where(corner_len > 0, outside_x / np.maximum(corner_len, .001), qx >= qy) * np.sign(cx)
     ny = np.where(corner_len > 0, outside_y / np.maximum(corner_len, .001), qy > qx) * np.sign(cy)
-    depth = np.clip(-distance / 21, 0, 1)
+    depth = np.clip(-distance / 10, 0, 1)
     bevel = (1 - depth) ** 1.8 * 21
     return x, y, nx * bevel, ny * bevel
 
@@ -124,349 +90,143 @@ def use_system_caption(window):
             ctypes.c_void_p(int(window.winId())), 20, ctypes.byref(flag), ctypes.sizeof(flag))
 
 
-class StudioCanvas(QWidget):
-    """A low-resolution wash of the source frame, kept behind all text."""
-    def __init__(self):
-        super().__init__()
-        self.wash = self.previous = QImage()
-        self.fade = _Motion(self, 320)
+class Transport(QWidget):
+    """Sample the actual frame under a reversible, expanding volume control."""
+    def __init__(self, stage):
+        super().__init__(stage)
+        self.stage = stage
+        self.expansion = _Motion(self, 330, self.arrange, QEasingCurve.OutBack)
+        self.back = button("rewind", "", "上一帧（←）", lambda: stage.step.emit(-1), size=21)
+        self.play = button("play", "", "播放或暂停（空格）", stage.toggle.emit, size=24)
+        self.forward = button("forward", "", "下一帧（→）", lambda: stage.step.emit(1), size=21)
+        self.sound = button("audio", "", "展开或收起预览音量", self.toggle_volume, size=21)
+        for control in (self.back, self.play, self.forward, self.sound):
+            control.setParent(self)
+        self.sound.setCheckable(True)
+        self.volume = QSlider(Qt.Horizontal, self)
+        self.volume.setRange(0, 100)
+        self.volume.setValue(65)
+        self.volume.setAccessibleName("预览音量")
+        self.volume.setToolTip("仅调整预览音量")
+        self.volume.setCursor(Qt.PointingHandCursor)
+        self.volume.hide()
+        self.hide()
 
-    def setSource(self, image):
-        self.previous = self.wash
-        if image.isNull():
-            self.wash = QImage()
-        else:
-            # Two small passes suppress hard edges without a full-size blur.
-            self.wash = image.scaled(24, 16, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
-            self.wash = self.wash.scaled(8, 6, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
-        self.fade.stop()
-        self.fade.amount = 0.
-        self.fade.go(1)
+    def set_playing(self, playing):
+        self.play.setIcon(action_icon("pause" if playing else "play"))
+
+    def toggle_volume(self, checked):
+        self.expansion.go(float(checked))
+
+    def arrange(self):
+        room = max(0, self.stage.width() - 16)
+        extra = min(122, max(0, room - 234))
+        slide = round(extra * self.expansion.amount)
+        w = min(room, 234 + slide)
+        h = 54
+        self.setGeometry((self.stage.width() - w) // 2, max(1, self.stage.height() - h - 25), w, h)
+        for control, x in zip((self.back, self.play, self.forward, self.sound), (17, 65, 113, 182)):
+            control.move(x, 11)
+        self.volume.setGeometry(224, 11, max(1, slide - 11), 32)
+        self.volume.setVisible(slide >= 22)
         self.update()
 
     def paintEvent(self, event):
-        p = QPainter(self)
-        p.fillRect(self.rect(), QColor("#0d0e12"))
-        if not self.wash.isNull():
-            p.setRenderHint(QPainter.SmoothPixmapTransform)
-            if not self.previous.isNull() and self.fade.amount < 1:
-                p.setOpacity(.42 * (1. - self.fade.amount))
-                p.drawImage(self.rect(), self.previous)
-            p.setOpacity(.42 * self.fade.amount)
-            p.drawImage(self.rect(), self.wash)
-            p.setOpacity(1)
-        shade = QLinearGradient(0, 0, self.width() * .45, self.height())
-        shade.setColorAt(0, QColor(6, 8, 13, 176))
-        shade.setColorAt(.45, QColor(8, 11, 17, 88))
-        shade.setColorAt(1, QColor(9, 11, 15, 229))
-        p.fillRect(self.rect(), shade)
-
-
-class GlassPane(QWidget):
-    """Tinted surface over the source wash, with a thin directional rim."""
-    def event(self, event):
-        result = super().event(event)
-        if event.type() == QEvent.LayoutRequest and self.layout():
-            # A wrapping label can make QBoxLayout underestimate a nested grid.
-            # Let the outer viewport scroll before Qt starts clipping spin boxes.
-            self.setMinimumHeight(self.layout().minimumSize().height())
-        return result
-
-    def paintEvent(self, event):
+        w, h = self.width(), self.height()
+        if w < 1 or h < 1 or not self.stage.fit_frame:
+            return
+        # Only the pixels behind this glass need to be blurred and refracted.
+        area = QImage(w, h, QImage.Format_RGB32)
+        area.fill(QColor("#101011"))
+        sample = QPainter(area)
+        sample.setRenderHint(QPainter.SmoothPixmapTransform)
+        sample.drawImage(self.stage.frame_rect().translated(-self.x(), -self.y()), self.stage.source)
+        sample.end()
+        low = area.scaled(max(1, w // 9), 6, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+        soft = _pixels(low.scaled(w, h, Qt.IgnoreAspectRatio, Qt.SmoothTransformation))
+        sharp = _pixels(area)
+        x, y, dx, dy = _lens_map(w, h, h // 2)
+        sx = np.clip(np.rint(x + (w * .5 - x) * .028 - dx * .78), 0, w - 1).astype(int)
+        sy = np.clip(np.rint(y + (h * .5 - y) * .16 - dy * .78), 0, h - 1).astype(int)
+        mix = np.minimum(1., (np.abs(dx) + np.abs(dy)) * .13)[..., None]
+        data = (sharp[sy, sx] * mix + soft[sy, sx] * (1. - mix)).astype(np.uint8)
+        lens = QImage(data.data, w, h, data.strides[0], QImage.Format_RGB32)
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        bounds = QRectF(self.rect()).adjusted(.8, .8, -.8, -.8)
-        shape = _path(bounds, 20)
-        fill = QLinearGradient(0, 0, self.width() * .62, self.height())
-        fill.setColorAt(0, QColor(255, 255, 255, 23))
-        fill.setColorAt(.42, QColor(226, 234, 255, 12))
-        fill.setColorAt(1, QColor(181, 193, 215, 18))
-        p.fillPath(shape, fill)
-        rim = QLinearGradient(bounds.topLeft(), bounds.bottomRight())
-        rim.setColorAt(0, QColor(255, 255, 255, 133))
-        rim.setColorAt(.28, QColor(246, 249, 255, 28))
-        rim.setColorAt(.78, QColor(212, 222, 240, 18))
-        rim.setColorAt(1, QColor(255, 255, 255, 53))
-        _stroke(p, shape, rim, 1.1)
-        _stroke(p, _path(bounds.adjusted(2., 2., -2., -2.), 18), QColor(255, 255, 255, 11), 1.1)
-
-
-class Filmstrip(QWidget):
-    """The handle selects an inspection time only. It never trims the export."""
-    seekRequested = pyqtSignal(float)
-    hovered = pyqtSignal(object, float, str)
-    count = 10
-
-    def __init__(self):
-        super().__init__()
-        self.setFocusPolicy(Qt.StrongFocus)
-        self.setCursor(Qt.PointingHandCursor)
-        self.setAccessibleName("原片预览位置")
-        self.setToolTip("拖动或点击查看原片，方向键微调。导出始终保留完整时长。")
-        self.setFixedHeight(76)
-        self.setMouseTracking(True)
-        self.meta = ""
-        self.hover_x = None
-        self.reset(0)
-
-    def reset(self, duration, end=None):
-        self._clear_hover()
-        self.confirmed = 0.
-        self.end = duration if end is None else end
-        self.duration = float(duration or 0)
-        self.frames = [None] * self.count
-        self.position = 0.
-        self.setVisible(self.duration > 0)
-        self.update()
-
-    def setThumbnail(self, index, image):
-        self.frames[index] = image
-        self.update()
-
-    def restorePosition(self):
-        self._move(self.confirmed)
-
-    def _move(self, pos):
-        self.position = min(max(0., pos), self.end)
-        self.update()
-
-    def _fraction(self, event):
-        return max(0., min(1., (event.x() - 4) / max(1, self.width() - 8)))
-
-    def mousePressEvent(self, event):
-        if event.button() == Qt.LeftButton:
-            self._move(self.duration * self._fraction(event))
-            event.accept()
-
-    def mouseMoveEvent(self, event):
-        fraction = self._fraction(event)
-        self.hover_x = event.x()
-        if event.buttons() & Qt.LeftButton:
-            self._move(self.duration * fraction)
-        index = min(self.count - 1, round(fraction * self.count))
-        self.hovered.emit(self.frames[index], fraction,
-                          self.timecode(min(self.end, self.duration * index / self.count)))
-        self.update()
-
-    def _clear_hover(self):
-        self.hover_x = None
-        self.hovered.emit(None, 0., "")
-        self.update()
-
-    def leaveEvent(self, event):
-        self._clear_hover()
-
-    def mouseReleaseEvent(self, event):
-        if event.button() == Qt.LeftButton:
-            self._clear_hover()
-            self._move(self.duration * self._fraction(event))
-            self.seekRequested.emit(self.position)
-
-    def keyPressEvent(self, event):
-        step = min(1., self.duration / 50)
-        target = {Qt.Key_Left: self.position - step, Qt.Key_Right: self.position + step,
-                  Qt.Key_Home: 0., Qt.Key_End: self.duration}.get(event.key())
-        if target is None:
-            return super().keyPressEvent(event)
-        self._move(target)
-        self.seekRequested.emit(self.position)
-
-    @staticmethod
-    def timecode(seconds):
-        minutes, cs = divmod(int(round(seconds * 100)), 6000)
-        return f"{minutes:02d}:{cs // 100:02d}.{cs % 100:02d}"
-
-    def paintEvent(self, event):
-        if self.duration <= 0:
-            return
-        p = QPainter(self)
-        p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
-        w, h = self.width(), self.height()
-        strip = _path(QRectF(2, 6, w - 4, h - 36), 8)
-        p.save()
-        p.setClipPath(strip)
-        p.fillPath(strip, QColor(0, 0, 0, 74))
-        for i, image in enumerate(self.frames):
-            if image is None or image.isNull():
-                continue
-            x0 = round(2 + i * (w - 4) / self.count)
-            x1 = round(2 + (i + 1) * (w - 4) / self.count)
-            box = QRectF(x0, 6, max(1, x1 - x0 - 1), h - 36)
-            scale = max(box.width() / image.width(), box.height() / image.height())
-            sw, sh = box.width() / scale, box.height() / scale
-            p.drawImage(box, image, QRectF((image.width() - sw) / 2, (image.height() - sh) / 2, sw, sh))
-        p.fillPath(strip, QColor(4, 8, 13, 48))
-        if self.hover_x is not None:
-            p.fillRect(self.hover_x, 6, 1, h - 36, QColor(255, 255, 255, 175))
-        p.restore()
-        _stroke(p, strip, QColor(138, 208, 255, 201) if self.hasFocus() else QColor(255, 255, 255, 60), 1)
-        x = 4 + round((w - 8) * self.position / self.duration)
-        p.fillPath(_path(QRectF(x - 2.5, 1, 5, h - 26), 2.5), QColor(0, 0, 0, 126))
-        p.fillPath(_path(QRectF(x - 1.5, 2, 3, h - 28), 1.5), QColor("#ffffff"))
-        p.fillPath(_path(QRectF(x - 4, 1, 8, 6), 2), QColor("#ffffff"))
-        font = self.font()
-        font.setPixelSize(12)
-        p.setFont(font)
-        p.setPen(QColor("#c7cbd4"))
-        p.drawText(1, h - 20, max(1, w - 165), 20, Qt.AlignVCenter,
-                   p.fontMetrics().elidedText(self.meta, Qt.ElideRight, max(1, w - 165)))
-        font.setFamily("Consolas")
-        font.setPixelSize(13)
-        p.setFont(font)
-        p.setPen(QColor("#e6eaf2"))
-        p.drawText(0, h - 20, w - 1, 20, Qt.AlignRight | Qt.AlignVCenter,
-                   f"{self.timecode(self.position)}  /  {self.timecode(self.duration)}")
-
-
-class OpticalDock(QWidget):
-    """Light bends at the rounded boundary and magnifies the frame under the controls."""
-    def __init__(self, monitor):
-        super().__init__(monitor)
-        self.monitor = monitor
-        self.cache_key = None
-        self.refraction = QImage()
-
-    def event(self, event):
-        result = super().event(event)
-        if event.type() == QEvent.LayoutRequest:
-            self.monitor.place_dock()
-        return result
-
-    def paintEvent(self, event):
-        stage = self.monitor
-        stage.prepare_frame()
-        w, h = self.width(), self.height()
-        if w < 4 or h < 4:
-            return
-        radius = min(24, h // 2)
-        strength = round(stage.drag.amount + .6 * stage.press.amount + .28 * stage.mode.amount, 2)
-        key = (stage.frame_key, self.geometry().getRect(), strength)
-        if key != self.cache_key:
-            x, y, dx, dy = _lens_map(w, h, radius)
-            # In the core a low-pass image softens the text backing. The steep
-            # glass bevel redirects sharp scene detail back into the rim.
-            sx = np.rint(self.x() + x + (w * .5 - x) * .045 - dx * (1 + .50 * strength)).astype(np.int32)
-            sy = np.rint(self.y() + y + (h * .5 - y) * .09 - dy * (1 + .50 * strength)).astype(np.int32)
-            np.clip(sx, 0, stage.width() - 1, out=sx)
-            np.clip(sy, 0, stage.height() - 1, out=sy)
-            sample = stage.soft[sy, sx]
-            bevel = np.abs(dx) + np.abs(dy) > 1.9
-            sample[bevel] = stage.sharp[sy[bevel], sx[bevel]]
-            self.refraction = QImage(sample.data, w, h, sample.strides[0], QImage.Format_RGB32).copy()
-            self.cache_key = key
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
-        bounds = QRectF(self.rect()).adjusted(1.2, 1.2, -1.2, -1.2)
-        shape = _path(bounds, radius)
+        bounds = QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        shape = _path(bounds, h / 2 - 1)
         p.save()
         p.setClipPath(shape)
-        p.drawImage(0, 0, self.refraction)
-        milk = QLinearGradient(0, 0, 0, h)
-        milk.setColorAt(0, QColor(12, 17, 25, 120))
-        milk.setColorAt(.16, QColor(11, 15, 24, 167))
-        milk.setColorAt(.74, QColor(10, 13, 23, 182))
-        milk.setColorAt(1, QColor(19, 24, 36, 119))
-        p.fillRect(self.rect(), milk)
+        p.drawImage(0, 0, lens)
+        p.fillPath(shape, QColor(6, 7, 10, 72))
+        sheen = QLinearGradient(0, 0, 0, h)
+        for stop, alpha in ((0, 95), (.09, 33), (.28, 11), (.78, 5), (.95, 32), (1, 86)):
+            sheen.setColorAt(stop, QColor(250, 253, 255, alpha))
+        p.fillPath(shape, sheen)
+        _stroke(p, shape, QColor(255, 255, 255, 19), 6)
         p.restore()
-        edge = QLinearGradient(0, 0, w * .82, h)
-        edge.setColorAt(0, QColor(255, 255, 255, 240))
-        edge.setColorAt(.39, QColor(255, 255, 255, 80))
-        edge.setColorAt(.74, QColor(250, 254, 247, 190))
-        edge.setColorAt(1, QColor(255, 255, 253, 235))
-        _stroke(p, shape, edge, 1.4)
-        _stroke(p, _path(bounds.adjusted(2, 2, -2, -2), radius - 2), QColor(255, 255, 248, 71), .8)
+        edge = QLinearGradient(w * self.expansion.amount * .39, 0, w, h)
+        for at, alpha in ((0, 195), (.37, 82), (.67, 176), (.9, 59), (1, 184)):
+            edge.setColorAt(at, QColor(255, 255, 255, alpha))
+        _stroke(p, shape, edge, 1.3)
+        p.fillRect(161, 17, 1, 20, QColor(255, 255, 255, 83))
 
 
 class GlassStage(QWidget):
-    sourceChanged = pyqtSignal(QImage)
+    step = pyqtSignal(int)
+    toggle = pyqtSignal()
+    importRequested = pyqtSignal()
 
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.sample = QImage(str(Path(__file__).resolve().parent / "assets/studio-frame.jpg"))
-        self.source = self.sample
-        self.fit_frame = False
-        self.frame_key = None
-        self.surface = QImage()
-        self.sharp = self.soft = None
-        self._phase = "idle"
-        self.stage_width = 0
+    def __init__(self):
+        super().__init__()
         self.setMouseTracking(True)
-        self.setCursor(Qt.CrossCursor)
-        self.setToolTip("按住画面并移动，可查看两倍放大的局部")
-        self.dock = OpticalDock(self)
-        self.entry = _Motion(self, 710, self.place_dock, QEasingCurve.OutBack)
-        self.drag = _Motion(self, 340, self.place_dock, QEasingCurve.OutCubic)
-        self.press = _Motion(self, 160, self.place_dock)
-        self.mode = _Motion(self, 460, self.place_dock, QEasingCurve.InOutCubic)
-        self.loupe = _Motion(self, 235, easing=QEasingCurve.OutBack)
-        self.pop = _Motion(self, 185, easing=QEasingCurve.OutBack)
+        self.source = QImage()
+        self.fit_frame = False
+        self.zoom = 1.
+        self.dock = QWidget(self)
+        self.dock.setObjectName("statusDock")
+        self.transport = Transport(self)
+        self.drag = _Motion(self, 250)
+        self.loupe = _Motion(self, 220, easing=QEasingCurve.OutBack)
+        self.pop = _Motion(self, 170, easing=QEasingCurve.OutBack)
         self.hover_sample = None
         self.aim = QPoint()
-        self.entered = False
 
-    def showEvent(self, event):
-        super().showEvent(event)
-        if not self.entered:
-            self.entered = True
-            self.entry.go(1)
-
-    def setPhase(self, phase):
-        if phase != self._phase:
-            self._phase = phase
-            self.updateGeometry()
+    def eventFilter(self, obj, event):
+        if obj is self.dock and event.type() == QEvent.LayoutRequest:
             self.place_dock()
-
-    def setMaster(self, value):
-        self.mode.go(float(value))
+        return False
 
     def setDragActive(self, active):
         self.drag.go(float(active))
 
     def setFrame(self, image=None):
+        old = self.fit_frame
         self.fit_frame = image is not None and not image.isNull()
-        self.source = image if self.fit_frame else self.sample
-        self.sourceChanged.emit(self.source)
-        self.frame_key = None
+        self.source = image if self.fit_frame else QImage()
+        if self.fit_frame != old:
+            self.setCursor(Qt.CrossCursor if self.fit_frame else Qt.ArrowCursor)
+            self.setToolTip("按住画面查看两倍放大细节" if self.fit_frame else "")
+            self.place_dock()
+        self.transport.update()
         self.update()
-        self.dock.update()
 
-    def prepare_frame(self):
-        key = (self.width(), self.height(), self.source.cacheKey())
-        if key == self.frame_key:
-            return
-        w, h = max(1, self.width()), max(1, self.height())
-        image = QImage(w, h, QImage.Format_RGB32)
-        image.fill(QColor("#07090c"))
-        self.picture_bounds = QRectF()
-        if not self.source.isNull():
-            aspect = Qt.KeepAspectRatio if self.fit_frame else Qt.KeepAspectRatioByExpanding
-            dims = self.source.size().scaled(w, h, aspect)
-            self.picture_bounds = QRectF((w - dims.width()) / 2, (h - dims.height()) / 2,
-                                         dims.width(), dims.height())
-            draw = QPainter(image)
-            draw.setRenderHint(QPainter.SmoothPixmapTransform)
-            draw.drawImage(self.picture_bounds, self.source, QRectF(self.source.rect()))
-            draw.end()
-        self.surface = image
-        self.sharp = _pixels(image)
-        soft = image.scaled(max(2, w // 7), max(2, h // 7), Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
-        self.soft = _pixels(soft.scaled(w, h, Qt.IgnoreAspectRatio, Qt.SmoothTransformation))
-        self.frame_key = key
+    def frame_rect(self):
+        if not self.fit_frame:
+            return QRectF()
+        size = self.source.size().scaled(self.size(), Qt.KeepAspectRatio)
+        w, h = size.width() * self.zoom, size.height() * self.zoom
+        return QRectF((self.width() - w) / 2, (self.height() - h) / 2, w, h)
 
     def place_dock(self):
-        if self.dock.layout() is None:
-            return
-        w, h = self.width(), self.height()
-        margin = max(10, min(22, w // 30))
-        drag, intro, mode = self.drag.amount, self.entry.amount, self.mode.amount
-        inset = round(margin * (1 - .48 * drag))
-        width = max(100, w - 2 * inset)
-        height = max(self.dock.layout().minimumSize().height(), self.dock.layout().heightForWidth(width))
-        # During a preset switch the dock lifts, bends and settles at the new stop.
-        lift = 13 * math.sin(math.pi * max(0., min(1., mode))) + 15 * drag - 2 * self.press.amount
-        y = round(h - height - margin - lift + (1 - intro) * (height + margin + 6))
-        self.dock.setGeometry(inset, y, width, height)
-        self.dock.update()
+        self.transport.arrange()
+        self.transport.setVisible(self.fit_frame and self.dock.isHidden())
+        layout = self.dock.layout()
+        if layout:
+            w = max(120, min(self.width() - 16, 580))
+            h = max(layout.minimumSize().height(), layout.heightForWidth(w))
+            y = max(0, self.height() - h - 15) if self.fit_frame else (self.height() - h) // 2
+            self.dock.setGeometry((self.width() - w) // 2, max(0, y), w, h)
         self.update()
 
     def resizeEvent(self, event):
@@ -474,8 +234,10 @@ class GlassStage(QWidget):
         self.place_dock()
 
     def mousePressEvent(self, event):
-        self.prepare_frame()
-        if event.button() == Qt.LeftButton and self.picture_bounds.contains(event.pos()):
+        if event.button() == Qt.LeftButton and not self.fit_frame:
+            self.importRequested.emit()
+            return
+        if event.button() == Qt.LeftButton and self.frame_rect().contains(event.pos()):
             self.aim = event.pos()
             self.loupe.go(1)
             event.accept()
@@ -510,7 +272,7 @@ class GlassStage(QWidget):
         size = image.size().scaled(156, 88, Qt.KeepAspectRatio)
         w, h = max(76, size.width()), size.height()
         center = max(w / 2 + 14, min(self.width() - w / 2 - 14, self.width() * position))
-        box = QRectF(center - w / 2, self.height() - h - 19 + 15 * (1. - self.pop.amount), w, h)
+        box = QRectF(center - w / 2, self.height() - h - 94 + 15 * (1. - self.pop.amount), w, h)
         p.save()
         p.setOpacity(amount)
         p.setRenderHint(QPainter.SmoothPixmapTransform)
@@ -534,7 +296,7 @@ class GlassStage(QWidget):
 
     def paint_loupe(self, p):
         amount = self.loupe.amount
-        frame = self.picture_bounds
+        frame = self.frame_rect()
         if amount < .01 or frame.isEmpty():
             return
         r = min(85, self.width() * .13) * (.48 + .52 * amount)
@@ -568,129 +330,13 @@ class GlassStage(QWidget):
         _stroke(p, area, glint, 1.8)
 
     def paintEvent(self, event):
-        self.prepare_frame()
         p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
-        bounds = QRectF(self.rect()).adjusted(.7, .7, -.7, -.7)
-        face = _path(bounds, 17)
-        p.setClipPath(face)
-        p.drawImage(0, 0, self.surface)
-        self.paint_loupe(p)
-        self.paint_sample(p)
-        if self.dock.isVisible():
-            dock = QRectF(self.dock.geometry())
-            for offset, alpha, spread in ((5, 24, 2), (3, 23, 1)):
-                p.fillPath(_path(dock.adjusted(-spread, offset, spread, offset + spread), 25), QColor(10, 17, 18, alpha))
-        p.setClipping(False)
-        _stroke(p, face, QColor(255, 255, 255, 58), 1)
+        p.fillRect(self.rect(), QColor("#101011"))
+        p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
+        if self.fit_frame:
+            p.drawImage(self.frame_rect(), self.source)
+            self.paint_loupe(p)
+            self.paint_sample(p)
         if self.drag.amount > .01:
-            _stroke(p, _path(bounds.adjusted(3, 3, -3, -3), 10), QColor(240, 255, 244, round(240 * self.drag.amount)), 2.2)
-
-
-class ExportChoice(QComboBox):
-    """Keep native popup and keyboard behavior, without changing values on scroll."""
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setFocusPolicy(Qt.StrongFocus)
-        self.arrow = _Motion(self, 160)
-
-    def wheelEvent(self, event):
-        event.ignore()
-
-    def showPopup(self):
-        self.arrow.go(1)
-        super().showPopup()
-
-    def hidePopup(self):
-        self.arrow.go(0)
-        super().hidePopup()
-
-    def paintEvent(self, event):
-        super().paintEvent(event)
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.Antialiasing)
-        painter.translate(self.width() - 16, self.height() / 2)
-        painter.rotate(self.arrow.amount * 180)
-        ink = QColor("#d2d6de" if self.isEnabled() else "#747a83")
-        painter.setPen(QPen(ink, 1.6, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-        path = QPainterPath()
-        path.moveTo(-4, -1.8)
-        path.lineTo(0, 2)
-        path.lineTo(4, -1.8)
-        painter.drawPath(path)
-
-
-class GlassButton(QPushButton):
-    def __init__(self, text, variant="quiet", parent=None):
-        super().__init__(text, parent)
-        self._primary = variant == "primary"
-        self._hover = _Motion(self, 180)
-        self._press = _Motion(self, 140)
-        self.pressed.connect(lambda: self._press.go(1))
-        self.released.connect(lambda: self._press.go(0))
-        self.setIconSize(QSize(15, 15))
-        self.setFocusPolicy(Qt.StrongFocus)
-        self.setCursor(Qt.PointingHandCursor)
-
-    def enterEvent(self, event):
-        super().enterEvent(event)
-        self._hover.go(1)
-
-    def leaveEvent(self, event):
-        super().leaveEvent(event)
-        self._hover.go(0)
-
-    def sizeHint(self):
-        metrics = QFontMetrics(self.font())
-        icon = self.iconSize().width() + 7 if not self.icon().isNull() else 0
-        return QSize(metrics.horizontalAdvance(self.text()) + icon + (32 if self._primary else 20),
-                     max(39 if self._primary else 30, metrics.height() + 10))
-
-    def minimumSizeHint(self):
-        return self.sizeHint()
-
-    def paintEvent(self, event):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
-        p.setFont(self.font())
-        width, height = self.width(), self.height()
-        hover, press = self._hover.amount, self._press.amount
-        pad = 2 + 1.6 * press - hover * .65
-        bounds = QRectF(self.rect()).adjusted(pad, pad, -pad, -pad).translated(0, .8 * press)
-        radius = bounds.height() / 2
-        shape = _path(bounds, radius)
-        if self._primary:
-            fill = QLinearGradient(0, 0, 0, height)
-            if self.objectName() == "export":
-                fill.setColorAt(0, QColor.fromRgbF(.61 + .12 * hover, .85 + .08 * hover, 1.))
-                fill.setColorAt(1, QColor.fromRgbF(.42 + .12 * hover, .73 + .08 * hover, 1.))
-            else:
-                fill.setColorAt(0, QColor("#ffffff"))
-                fill.setColorAt(1, QColor("#e2e8ef"))
-            if self.isEnabled():
-                p.fillPath(shape, fill)
-                _stroke(p, shape, QColor(255, 255, 255, 133), .95)
-                ink = QColor("#0c1c2c")
-            else:
-                p.fillPath(shape, QColor(222, 231, 249, 32))
-                ink = QColor("#a8afba")
-        else:
-            p.fillPath(shape, QColor(223, 232, 255, round(16 + 22 * hover + 14 * press)))
-            _stroke(p, shape, QColor(224, 236, 255, round(24 + 38 * hover)), .95)
-            ink = QColor("#f3f6fa")
-        if self.hasFocus():
-            _stroke(p, _path(bounds.adjusted(-1.3, -1.3, 1.3, 1.3), radius + 1), QColor("#93ceff"), 1.5)
-        if not self.isEnabled() and not self._primary:
-            p.setOpacity(.50)
-        icon = self.icon()
-        metrics = self.fontMetrics()
-        text_w = metrics.horizontalAdvance(self.text())
-        extent = self.iconSize().width() if not icon.isNull() else 0
-        start = round((width - text_w - (extent + 6 if extent else 0)) / 2)
-        y = round(press)
-        if extent:
-            icon.paint(p, start, (height - extent) // 2 + y, extent, extent)
-            start += extent + 6
-        p.setPen(ink)
-        p.drawText(start, y, text_w + 2, height, Qt.AlignLeft | Qt.AlignVCenter, self.text())
+            _stroke(p, _path(QRectF(self.rect()).adjusted(5, 5, -5, -5), 12),
+                    QColor(255, 255, 255, round(220 * self.drag.amount)), 2)
