@@ -66,6 +66,24 @@ class DesktopPictureTests(unittest.TestCase):
         self.assertEqual(job["picture_plan"]["method"], "motion_interpolation")
         self.assertEqual(job["picture_plan"]["sr_method"], "realesrgan_x4plus")
 
+    def test_wide_and_portrait_presets_keep_display_aspect_by_default(self):
+        for w, h, target in ((960, 402, [7680, 3216]), (402, 960, [3216, 7680]),
+                             (1440, 1080, [5760, 4320]), (1080, 1080, [4320, 4320])):
+            with self.subTest(w=w, h=h):
+                info = source(width=w, height=h)
+                job = make_desktop_job(info, "in.mp4", audio_mode="copy", installed={})
+                plan = job["picture_plan"]
+                self.assertEqual(plan["active_size"], target)
+                self.assertEqual(plan["output_size"], target)
+                self.assertEqual((job["width"], job["height"]), tuple(target))
+                self.assertEqual(job["target_fps"], "120")
+                self.assertFalse(job.get("master_8k120"))
+        legacy = make_desktop_job(source(width=960, height=402), "in.mp4", fit_source=False)
+        self.assertEqual(legacy["picture_plan"]["output_size"], [7680, 4320])
+        self.assertEqual(legacy["picture_plan"]["active_size"], [7680, 3216])
+        anamorphic = source(width=720, height=576, stream={"sample_aspect_ratio": "16:15"})
+        self.assertEqual(make_desktop_job(anamorphic, "in.mp4")["picture_plan"]["output_size"], [5760, 4320])
+
     def test_presets_rotate_but_custom_bounds_fit_and_pad(self):
         portrait = source(width=360, height=640)
         for key, width in (("720p", 720), ("1080p", 1080), ("1440p", 1440), ("4k", 2160), ("8k", 4320)):

@@ -28,7 +28,7 @@ def supports_8k_dolby_level(stream, width, height, rate):
     return 0 < width <= max_width and height > 0 and 0 < width * height * rate <= max_pixel_rate
 
 
-def _delivery_size(source, resolution="8k"):
+def _delivery_size(source, resolution="8k", *, fit_source=False):
     """Orient standard presets with the picture and honor explicit canvas dimensions."""
     width = int(source.get("display_width") or source["width"])
     height = int(source.get("display_height") or source["height"])
@@ -60,6 +60,12 @@ def _delivery_size(source, resolution="8k"):
         raise ValueError("输出尺寸须为偶数，宽 64–7680，高 48–7680")
     factor = min(canvas[0] / display_w, canvas[1] / display_h)
     active = tuple(max(2, 2 * round(side * factor / 2)) for side in (display_w, display_h))
+    # Keep the full image inside the selected bounds. For source-shaped exports
+    # encode only that active rectangle instead of baking black bars into it.
+    if fit_source and resolution != "source":
+        if active[0] < 64 or active[1] < 48:
+            raise ValueError("原片比例下画面过小。请提高分辨率或选择固定画布。")
+        canvas = active
     return canvas, active
 
 
@@ -72,13 +78,13 @@ def _rate_grid(stream, rate):
     return nominal, abs(nominal - rate) / rate < Fraction(1, 500)
 
 
-def plan_picture(source, *, master_8k120=False, resolution="8k", fps=None, sr="auto"):
+def plan_picture(source, *, master_8k120=False, resolution="8k", fps=None, sr="auto", fit_source=False):
     rate = Fraction(str(source["fps_fraction"]))
     if rate <= 0:
         raise ValueError("源视频缺少有效帧率，请选择可正常播放的原视频")
     width = int(source.get("display_width") or source["width"])
     height = int(source.get("display_height") or source["height"])
-    (w, h), active = _delivery_size(source, resolution)
+    (w, h), active = _delivery_size(source, resolution, fit_source=fit_source)
     padded = active != (w, h)
     resized = (w, h) != (width, height) or padded
     # Rounding odd sizes and normalizing sample aspect should not trigger AI.
@@ -244,7 +250,7 @@ def _recommend_picture(source):
                        if 1.5 <= a / long <= 2.5]
             if choices:
                 resolution = min(choices)[1]
-        trial = plan_picture(source, resolution=resolution, fps="source")
+        trial = plan_picture(source, resolution=resolution, fps="source", fit_source=True)
         if trial["picture_plan"]["sr_method"] == "native":
             resolution = "source"
         else:
@@ -266,12 +272,12 @@ def _recommend_picture(source):
     elif candidate and pairs >= 6 and held / pairs >= .5:
         cadence = "静帧较多，保留原帧率"
     elif candidate:
-        trial = plan_picture(source, resolution=resolution, fps=candidate)
+        trial = plan_picture(source, resolution=resolution, fps=candidate, fit_source=True)
         if trial["picture_plan"]["method"] == "motion_interpolation":
             fps, cadence = candidate, "按原帧率的 2 倍插帧"
     elif rate >= 48:
         cadence = "帧率已高，沿用原帧率"
-    result = plan_picture(source, resolution=resolution, fps=fps)
+    result = plan_picture(source, resolution=resolution, fps=fps, fit_source=True)
     if result["picture_plan"].get("error"):
         return None
     return dict(resolution=resolution, fps=fps, width=result["width"], height=result["height"],
@@ -314,14 +320,17 @@ def make_master_job(source, video, output=None, audio="", workspace=None, *, cop
 
 def make_desktop_job(source, video, output=None, audio="", workspace=None, *,
                      resolution="8k", fps="120", sr="auto", audio_mode="atmos_auto",
-                     interpolation="auto", style_analysis=None, installed=None):
+                     interpolation="auto", style_analysis=None, installed=None, fit_source=None):
     """Plan the editable desktop output from an already probed source."""
     if audio_mode not in ("atmos_auto", "copy", "hires", "aac", "eac3", "none"):
         raise ValueError("未知的音频处理方式")
     if fps is None:
         raise ValueError("请选择输出帧率")
     from media_style import model_inventory, select_models
-    cfg = plan_picture(source, resolution=resolution, fps=fps, sr="auto" if sr == "animesr_v2" else sr)
+    if fit_source is None:
+        fit_source = resolution in RESOLUTIONS
+    cfg = plan_picture(source, resolution=resolution, fps=fps,
+                       sr="auto" if sr == "animesr_v2" else sr, fit_source=fit_source)
     plan = cfg["picture_plan"]
     if not plan.get("error"):
         select_models(plan, sr, interpolation, style_analysis or {"style": "unknown"},

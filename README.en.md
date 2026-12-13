@@ -12,9 +12,17 @@ Use Ctrl+O to import a file. Select a shot or drag the timeline to seek through 
 
 The desktop app saves to `弧光` under the system Videos folder by default. Use 保存到 in the footer to remember another folder. An unavailable folder falls back to the default on launch. The `--output-dir` option only applies to the current session. Upgrades retain a previously selected folder.
 
-![Browsing shots, expanding the volume control and adjusting output settings](docs/desktop/workstation.gif)
+![Reviewing the original and the exported clip together and separately in Arcframe](docs/desktop/workstation.gif)
 
-The desktop recording uses generated storyboard frames for a fictional film, 逆风, and a synthetic test track. The demo keeps the original audio.
+The recording uses an excerpt of [Hero](https://studio.blender.org/projects/hero/), © 2018 Blender Foundation / Daniel Martínez Lara, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Adaptations include trimming, resizing, retiming, interpolation and preview tone mapping.
+
+## Review an export
+
+The viewer opens a synchronized comparison when export finishes. Switch between the original, side-by-side comparison and output with Alt+1, Alt+2 and Alt+3. Both panes share a playhead. Only output audio plays in comparison mode. For an earlier export, import the original and choose 对比… to load the matching result.
+
+Heavy exports use a temporary local preview that is released on source change or close. Playback is limited to 60 fps with SDR tone mapping. Use the actual file and a capable player and display to evaluate native 120 fps and Dolby Vision.
+
+Desktop presets fit the source aspect ratio inside the selected bounds. A 960 × 402 clip at 8K becomes 7680 × 3216. Select 固定画布 · 补边 to pad to 7680 × 4320. The RIFE path also checks for uneven motion in slow animation pans at 3× interpolation and above. Corrections target low-change areas in synthesized frames and leave original timestamps and cuts intact.
 
 ## Source recommendations
 

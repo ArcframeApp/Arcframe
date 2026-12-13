@@ -7,7 +7,7 @@ from pathlib import Path
 
 import numpy as np
 
-from video_sr import InferenceUnavailable, sha256_file
+from video_sr import InferenceUnavailable, png_bytes as _png, png_pixels, sha256_file
 
 
 MODEL = "AnimeSR_v2"
@@ -73,32 +73,12 @@ def _tiles(length, span):
 
 
 def _read(data, width, height):
-    from PyQt5.QtGui import QImage
-
-    image = QImage.fromData(data, "PNG")
-    if image.isNull() or (image.width(), image.height()) != (width, height):
-        raise InferenceUnavailable("AnimeSR v2 收到损坏的图像或尺寸不一致的输入帧")
-    image = image.convertToFormat(QImage.Format_RGB888)
-    buf = image.constBits().asstring(image.byteCount())
-    rgb = np.frombuffer(buf, np.uint8).reshape(height, -1)[:, :width*3].reshape(height, width, 3)
+    rgb = png_pixels(data, width, height)
     # The two strided convolutions require a four-pixel grid. Preserve odd
     # edges by extending the picture and cropping only the generated padding.
     if width % 4 or height % 4:
         rgb = np.pad(rgb, ((0, -height % 4), (0, -width % 4), (0, 0)), mode="edge")
     return np.ascontiguousarray(rgb.transpose(2, 0, 1)[None], np.float32) / 255
-
-
-def _png(rgb):
-    from PyQt5.QtCore import QBuffer, QIODevice
-    from PyQt5.QtGui import QImage
-
-    height, width = rgb.shape[:2]
-    buf = QBuffer()
-    buf.open(QIODevice.WriteOnly)
-    image = QImage(rgb.data, width, height, width * 3, QImage.Format_RGB888)
-    if not image.save(buf, "PNG", 95):
-        raise InferenceUnavailable("无法编码 AnimeSR v2 输出帧")
-    return bytes(buf.data())
 
 
 def _step(session, window, previous, state, tile, boundary):
