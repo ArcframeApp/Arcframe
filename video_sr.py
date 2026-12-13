@@ -71,6 +71,31 @@ def source_filter(info, plan, rate, *, lock_cuts=False):
             "format=gbrp,format=rgb24")
 
 
+def png_pixels(data, width, height):
+    import numpy as np
+    from PyQt5.QtGui import QImage
+
+    image = QImage.fromData(data, "PNG")
+    if image.isNull() or (image.width(), image.height()) != (width, height):
+        raise InferenceUnavailable("收到损坏的图像或尺寸不一致的输入帧")
+    image = image.convertToFormat(QImage.Format_RGB888)
+    buf = image.constBits().asstring(image.byteCount())
+    return np.frombuffer(buf, np.uint8).reshape(height, -1)[:, :width*3].reshape(height, width, 3)
+
+
+def png_bytes(rgb):
+    from PyQt5.QtCore import QBuffer, QIODevice
+    from PyQt5.QtGui import QImage
+
+    height, width = rgb.shape[:2]
+    buf = QBuffer()
+    buf.open(QIODevice.WriteOnly)
+    image = QImage(rgb.data, width, height, width * 3, QImage.Format_RGB888)
+    if not image.save(buf, "PNG", 95):
+        raise InferenceUnavailable("无法编码推理输出帧")
+    return bytes(buf.data())
+
+
 def _frames(stream, size):
     """Split image2pipe losslessly. Bound memory and check every frame's dimensions."""
     limit = size[0] * size[1] * 4 + 65536

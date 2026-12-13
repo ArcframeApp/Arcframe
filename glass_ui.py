@@ -140,7 +140,8 @@ class Transport(QWidget):
         area.fill(QColor("#101011"))
         sample = QPainter(area)
         sample.setRenderHint(QPainter.SmoothPixmapTransform)
-        sample.drawImage(self.stage.frame_rect().translated(-self.x(), -self.y()), self.stage.source)
+        sample.translate(-self.x(), -self.y())
+        self.stage.draw_picture(sample)
         sample.end()
         low = area.scaled(max(1, w // 9), 6, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
         soft = _pixels(low.scaled(w, h, Qt.IgnoreAspectRatio, Qt.SmoothTransformation))
@@ -183,6 +184,7 @@ class GlassStage(QWidget):
         self.source = QImage()
         self.fit_frame = False
         self.zoom = 1.
+        self.split_labels = ()
         self.dock = QWidget(self)
         self.dock.setObjectName("statusDock")
         self.transport = Transport(self)
@@ -294,6 +296,38 @@ class GlassStage(QWidget):
         p.drawText(box.adjusted(0, 0, 0, -3), Qt.AlignBottom | Qt.AlignHCenter, stamp)
         p.restore()
 
+    def draw_picture(self, p):
+        frame = self.frame_rect()
+        if not self.split_labels or self.zoom == 1.:
+            p.drawImage(frame, self.source)
+            return
+        # A zoom should enlarge the same detail in both panes, not the seam.
+        half = self.width() / 2
+        for side in (0, 1):
+            p.save()
+            p.setClipRect(QRectF(side * half, 0, half, self.height()), Qt.IntersectClip)
+            p.drawImage(self.pane_rect(frame, side), self.source)
+            p.restore()
+
+    def pane_rect(self, frame, side):
+        shift = (frame.width() - self.width()) / 4
+        return frame.translated(shift if side == 0 else -shift, 0)
+
+    def paint_comparison(self, p):
+        half = self.width() // 2
+        p.fillRect(half - 1, 0, 2, self.height(), QColor(13, 13, 14))
+        font = self.font()
+        font.setPixelSize(12)
+        p.setFont(font)
+        for side, title in enumerate(self.split_labels):
+            caption = p.fontMetrics().elidedText(title, Qt.ElideRight, max(40, half - 44))
+            rect = QRectF(side * half + 12, 12, p.fontMetrics().horizontalAdvance(caption) + 18, 23)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(31, 31, 34, 208))
+            p.drawRoundedRect(rect, 6, 6)
+            p.setPen(QColor("#e7e7eb"))
+            p.drawText(rect, Qt.AlignCenter, caption)
+
     def paint_loupe(self, p):
         amount = self.loupe.amount
         frame = self.frame_rect()
@@ -301,6 +335,8 @@ class GlassStage(QWidget):
             return
         r = min(85, self.width() * .13) * (.48 + .52 * amount)
         cx, cy = self.aim.x(), self.aim.y()
+        if self.split_labels and self.zoom != 1.:
+            frame = self.pane_rect(frame, int(cx >= self.width() / 2))
         bounds = QRectF(cx - r, cy - r, 2 * r, 2 * r)
         area = QPainterPath()
         area.addEllipse(bounds)
@@ -334,7 +370,9 @@ class GlassStage(QWidget):
         p.fillRect(self.rect(), QColor("#101011"))
         p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
         if self.fit_frame:
-            p.drawImage(self.frame_rect(), self.source)
+            self.draw_picture(p)
+            if self.split_labels:
+                self.paint_comparison(p)
             self.paint_loupe(p)
             self.paint_sample(p)
         if self.drag.amount > .01:

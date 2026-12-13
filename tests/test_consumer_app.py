@@ -325,13 +325,13 @@ def exercise(case, directory):
             assert cfg["audio_mode"] == "copy" and "audio_bitrate_kbps" not in cfg
             assert w.audio_info["audio_streams"][0]["codec_name"] == "aac"
         if case == "custom":
-            target = (1280, 720, "60")
+            target = (1080, 720, "60")
         elif case in ("drop_pair", "cancel_retry"):
-            target = (1920, 1080, "60")
+            target = (1620, 1080, "60")
         elif case == "native":
             target = (96, 64, "24")
         else:
-            target = (3840, 2160, "60")
+            target = (3240, 2160, "60")
         assert (cfg["width"], cfg["height"], cfg["target_fps"]) == target
         assert w.stop.isVisible()
         for control in (*controls, w.bitrate, w.primary, w.add_sound, w.change_folder, w.export_button,

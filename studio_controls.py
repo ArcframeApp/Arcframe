@@ -104,7 +104,7 @@ class ExportChoice(QComboBox):
         self.setFocusPolicy(Qt.StrongFocus)
         self.setItemDelegate(QStyledItemDelegate(self))
         self.setView(QListView())
-        self.setMinimumHeight(31)
+        self.setMinimumHeight(26)
 
     def wheelEvent(self, event):
         event.ignore()
@@ -173,14 +173,14 @@ class ShotDelegate(QStyledItemDelegate):
             p.setBrush(Qt.NoBrush)
             p.drawRoundedRect(r.adjusted(-3, -3, 3, 3), 7, 7)
         font = QFont("Microsoft YaHei UI")
-        font.setPixelSize(13)
+        font.setPixelSize(12)
         font.setBold(active)
         p.setFont(font)
         p.setPen(QColor("#ececee"))
         text = QRectF(r.x(), r.bottom() + 4, r.width(), 22)
         p.drawText(text, Qt.AlignLeft | Qt.AlignVCenter, index.data())
         font = QFont("Consolas")
-        font.setPixelSize(12)
+        font.setPixelSize(11)
         p.setFont(font)
         p.setPen(QColor("#bcbcc2"))
         if text.width() >= 135:
@@ -309,33 +309,37 @@ STUDIO_STYLE = """
     #timelineTools { background: #222224; border-top: 1px solid #070709; border-bottom: 1px solid #070709; }
     #footer { border-top: 1px solid #2f2f31; }
     #panelBar { border-bottom: 1px solid #2b2b2e; }
+    QFrame#reviewTabs { background: #111113; border: 1px solid #37373a; border-radius: 7px; }
     QFrame#line { background: rgba(255,255,255,26); }
     QLabel, QPushButton, QComboBox, QSpinBox, QDoubleSpinBox, QMenu {
-        color: #efeff2; background: transparent; font: 14px "Microsoft YaHei UI"; border: 0;
+        color: #efeff2; background: transparent; font: 12px "Microsoft YaHei UI"; border: 0;
     }
-    QLabel#brand { font-size: 17px; font-weight: 600; }
-    QLabel#section, QLabel#filename { font-size: 16px; font-weight: 600; }
-    QLabel#heading { font-size: 20px; font-weight: 600; }
+    QLabel#brand { font-size: 15px; font-weight: 600; }
+    QLabel#section, QLabel#filename { font-size: 13px; font-weight: 600; }
+    QLabel#heading { font-size: 17px; font-weight: 600; }
     QLabel#muted, QLabel#caption { color: #b9b9bf; }
-    QLabel#modelHint, QLabel#detail, QLabel#message { font-size: 13px; color: #bdbdc2; }
-    QLabel#readonly { padding-right: 24px; font: 15px "Segoe UI"; min-height: 33px; }
+    QLabel#modelHint, QLabel#detail, QLabel#message { font-size: 12px; color: #bdbdc2; }
+    QLabel#readonly { padding-right: 24px; font: 13px "Segoe UI"; min-height: 25px; }
     QLabel#recommendTitle { font-size: 13px; font-weight: 600; color: #ededf0; }
     QLabel#recommendReason { font-size: 12px; color: #b9b9bf; }
-    QPushButton#apply { padding: 3px 9px; font-size: 13px; color: #f3f3f5;
+    QPushButton#apply { padding: 3px 9px; font-size: 12px; color: #f3f3f5;
         background: #38383b; border: 1px solid #4b4b4e; border-radius: 7px; }
     QPushButton#apply:hover { background: #49494d; }
     QPushButton#apply:pressed { background: #303032; }
     QPushButton#apply:disabled { color: #abaeb1; border-color: transparent; background: transparent; }
-    QLabel#current { font: 18px "Consolas"; }
-    QLabel#timing { font: 15px "Consolas"; color: #afafb5; }
-    QLabel#summary { font-size: 14px; color: #e4e4e7; }
+    QLabel#current { font: 15px "Consolas"; }
+    QLabel#timing { font: 13px "Consolas"; color: #afafb5; }
+    QLabel#summary { font-size: 12px; color: #e4e4e7; }
     QWidget#statusDock { background: rgba(19,19,21,215); border-radius: 16px; }
     QPushButton { border: 1px solid transparent; border-radius: 7px; padding: 0; }
-    QPushButton#import { background: #323234; border: 1px solid #454548; padding: 5px 12px; border-radius: 9px; }
+    QPushButton#import { background: #323234; border: 1px solid #454548; padding: 4px 9px; border-radius: 7px; }
     QPushButton#export { color: #151517; background: qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 white,stop:1 #dedee2);
-        padding: 0 17px; min-height: 34px; font-weight: 600; border-radius: 18px; }
+        padding: 0 13px; min-height: 28px; font-weight: 600; border-radius: 15px; }
+    QPushButton#review { color: #bdbdc3; padding: 2px 10px; min-height: 18px; border-radius: 5px; }
+    QPushButton#review:hover { background: #303034; }
+    QPushButton#review:checked { color: white; background: #46464b; font-weight: 600; }
     QPushButton#section { text-align: left; font-weight: 600; }
-    QPushButton#track { text-align: center; padding: 0 6px; min-height: 33px; }
+    QPushButton#track { text-align: center; padding: 0 6px; min-height: 25px; }
     QPushButton#flat { padding: 4px; color: #cccccF; }
     QPushButton:hover { background: rgba(255,255,255,25); }
     QPushButton#export:hover { background: white; }
@@ -345,11 +349,11 @@ STUDIO_STYLE = """
     QPushButton:focus, QSpinBox:focus, QDoubleSpinBox:focus { border: 1px solid #aaaab0; }
     QPushButton#tool:!checked[panel="true"] { background: #171719; }
     QSpinBox, QDoubleSpinBox { background: #303034; padding: 4px; border-radius: 5px; min-height: 26px; }
-    QComboBox { font: 14px "Microsoft YaHei UI"; }
+    QComboBox { font: 12px "Microsoft YaHei UI"; }
     QListWidget { background: #202022; outline: none; border: none; }
-    QMenu, QComboBox QAbstractItemView { font: 14px "Microsoft YaHei UI"; background: #29292c;
+    QMenu, QComboBox QAbstractItemView { font: 12px "Microsoft YaHei UI"; background: #29292c;
         border: 1px solid #515155; padding: 4px; color: #efeff0; outline: none; }
-    QComboBox QAbstractItemView::item, QMenu::item { min-height: 26px; padding: 3px 9px; border-radius: 4px; }
+    QComboBox QAbstractItemView::item, QMenu::item { min-height: 22px; padding: 2px 8px; border-radius: 4px; }
     QComboBox QAbstractItemView::item:selected, QMenu::item:selected { background: #505055; color: white; }
     QSlider::groove:horizontal { height: 4px; background: rgba(244,244,248,65); border-radius: 2px; }
     QSlider::sub-page:horizontal { background: #efeff0; border-radius: 2px; }

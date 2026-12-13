@@ -10,7 +10,9 @@ import shutil
 import struct
 from tempfile import TemporaryDirectory
 
-from video_sr import InferenceUnavailable, PNG, sha256_file
+import numpy as np
+
+from video_sr import InferenceUnavailable, PNG, png_bytes, png_pixels, sha256_file
 
 
 MODEL = "rife-v4.25"
@@ -87,11 +89,56 @@ def _batch_shape(size, ratio):
     return 0, 3 * peak
 
 
+def _slow_pair(a, b):
+    """Bound the correction to small movements, e.g. a subpixel background pan."""
+    # Sample cheaply before allocating per-pixel floats. Reject holds, large
+    # motion, and shot changes even if a cut has not been flagged upstream.
+    sample = np.abs(b[::4, ::4].astype(np.int16) - a[::4, ::4])
+    if not .25 <= sample.mean() <= 3 or np.mean(sample > 48) > .005:
+        return None
+    delta = b.astype(np.float32) - a
+    # Strong edges may move by many pixels. Keep the motion model in charge
+    # of those areas, with a soft transition over 24..48 RGB code values.
+    weight = np.clip((48 - np.abs(delta).max(axis=2)) / 24, 0, 1)
+    return a, delta, weight
+
+
+def _steady_frame(pair, image, t):
+    """Suppress RIFE's ease-in/ease-out on slow animation without moving anchors."""
+    a, delta, weight = pair
+    # Confirm a timing error on the actual prediction. A correct result, even
+    # in an otherwise eligible shot, must pass through without re-encoding.
+    d = delta[::4, ::4]
+    mask = (np.abs(d) >= 3) & (np.abs(d) <= 24)
+    if not np.any(mask):
+        return None
+    step = d[mask]
+    travel = image[::4, ::4][mask].astype(np.float32) - a[::4, ::4][mask]
+    progress = (step * travel).sum() / (step * step).sum()
+    if abs(progress - t) < .04:
+        return None
+    error = a + delta * t - image
+    # A prediction far from the straight RGB path is likely a disocclusion
+    # or a transient moving detail. Never erase it with an endpoint blend.
+    trust = weight * np.clip((20 - np.abs(error).max(axis=2)) / 11, 0, 1)
+    corrected = image + error * trust[:, :, None]
+    # A fixed ordered threshold staggers one-code steps across neighboring
+    # pixels instead of making them all flip on the central output tick.
+    bayer = np.array([[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]], np.float32)
+    h, w = weight.shape
+    offset = np.tile((bayer + .5) / 16, ((h + 3) // 4, (w + 3) // 4))[:h, :w]
+    return np.floor(corrected + offset[:, :, None]).astype(np.uint8)
+
+
 def _infer(job, root, folder, frames, ratio, start, stop, cuts, stats, size, use_batch, previous):
     source, target = folder / "src", folder / "out"
     source.mkdir()
     target.mkdir()
     loaded = False
+    style = job.cfg["picture_plan"].get("style_analysis") or {}
+    steady = (style.get("style") == "animation" and ratio >= 3
+              and size[0] * size[1] <= 1920 * 1080)
+    last_pair, pair = -1, None
     first_tick = ceil(start * ratio)
     cut_frames = getattr(job, "cut_frames", {})
     for tick in range(first_tick, stop):
@@ -129,6 +176,15 @@ def _infer(job, root, folder, frames, ratio, start, stop, cuts, stats, size, use
                  "-s", format(remainder / ratio.numerator, ".12f"), "-o", result)
         data = _result(result, size)
         result.unlink()
+        if steady:
+            if i != last_pair:
+                pair = _slow_pair(png_pixels(frames[i], *size), png_pixels(frames[i + 1], *size))
+                last_pair = i
+            if pair is not None:
+                corrected = _steady_frame(pair, png_pixels(data, *size), remainder / ratio.numerator)
+                if corrected is not None:
+                    data = png_bytes(corrected)
+                    stats["cadence_corrected_frames"] += 1
         stats["inferred_frames"] += 1
         yield data
 
@@ -146,7 +202,7 @@ def interpolate(job, tools, frames, work, cuts, stats):
     if shutil.disk_usage(work).free < reserve + 32 * 1024**2:
         raise InferenceUnavailable("临时空间不足，无法运行 RIFE 4.25。")
     stats.update(model=MODEL, backend="ncnn-vulkan", weights_sha256=FILES[MODEL + "/flownet.bin"][1],
-                 inferred_frames=0, output_frames=0)
+                 inferred_frames=0, output_frames=0, cadence_corrected_frames=0)
     stream = iter(frames)
     first = next(stream, None)
     if first is None:

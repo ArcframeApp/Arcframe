@@ -20,7 +20,7 @@ if sys.platform == "win32":
 
 from PyQt5.QtCore import Qt, QSize, QProcess, QSettings, QSignalBlocker, QStandardPaths, QThread, QTimer, QUrl, pyqtSignal
 from PyQt5.QtGui import QCursor, QPainter, QDesktopServices, QFont, QImage, QKeySequence
-from PyQt5.QtWidgets import (QApplication, QBoxLayout, QDoubleSpinBox, QFileDialog,
+from PyQt5.QtWidgets import (QApplication, QBoxLayout, QButtonGroup, QDoubleSpinBox, QFileDialog,
                              QFrame, QGridLayout, QHBoxLayout, QSpinBox,
                              QLabel, QMainWindow, QMenu, QSlider, QProgressBar, QScrollArea, QShortcut, QSizePolicy,
                              QVBoxLayout, QWidget)
@@ -29,12 +29,12 @@ from glass_ui import GlassStage, use_system_caption
 from studio_controls import (ExportChoice, ShotList, action_icon, bar, button, label, line,
                              timecode, STUDIO_STYLE)
 from edit_timeline import EditTimeline, MediaOverview
-from preview_player import PreviewPlayer
+from preview_player import PreviewPlayer, PreviewProxy, preview_command
 from app_identity import APP_NAME, app_icon, configure_application
 from bili_archive import prepared_inputs
 from consumer_audio import master_audio_plan
 from media_style import classify_video, INTERP_NAMES, SR_NAMES, STYLE_LABELS
-from consumer_picture import make_desktop_job, recommend_picture
+from consumer_picture import RESOLUTIONS, _delivery_size, make_desktop_job, recommend_picture
 from pipeline import AUDIO_BITRATES_KBPS, MP4_COPY_CODECS, Pipeline, PipelineCancelled, find_tool
 from quality import inspect_audio, inspect_media, QualityError
 
@@ -110,6 +110,22 @@ class InputProbe(QThread):
                                                 cancel_event=self.cancel_event)
         except Exception as exc:
             self.error = str(exc) or "无法读取素材，请重新选择文件。"
+
+
+class ReviewProbe(QThread):
+    """Check a second local video without replacing or reclassifying the source."""
+    def __init__(self, path, parent):
+        super().__init__(parent)
+        self.path = Path(path)
+        self.cancel_event = threading.Event()
+        self.error = ""
+        self.info = None
+
+    def run(self):
+        try:
+            self.info = inspect_media(self.path, ffprobe=find_tool("ffprobe"), cancel_event=self.cancel_event)
+        except Exception as exc:
+            self.error = str(exc) or "无法读取成片"
 
 
 class ExportThread(QThread):
@@ -330,6 +346,7 @@ class FileCaption(PathLabel):
         menu = QMenu(self)
         parent = str(Path(ui.video_path).parent)
         menu.addAction("更换视频…", ui.choose_next)
+        menu.addAction("载入已有成片对比…", ui.choose_review)
         menu.addAction("打开原片目录", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(parent)))
         menu.addAction("复制原片路径", lambda: QApplication.clipboard().setText(str(ui.video_path)))
         menu.exec_(event.globalPos())
@@ -387,10 +404,10 @@ class SubmissionWindow(QMainWindow):
         page = QVBoxLayout(canvas)
         page.setContentsMargins(0, 0, 0, 0)
         page.setSpacing(0)
-        self.header, row = bar("header", 19, 11)
+        self.header, row = bar("header", 14, 8)
         page.addWidget(self.header)
         logo = QLabel()
-        logo.setPixmap(app_icon().pixmap(39, 39))
+        logo.setPixmap(app_icon().pixmap(31, 31))
         row.addWidget(logo)
         self.brand = label(APP_NAME, "brand")
         row.addWidget(self.brand)
@@ -410,7 +427,7 @@ class SubmissionWindow(QMainWindow):
         self.panes = {}
         for target, glyph, desc in (("shots", "library", "镜头列表"), ("timeline", "layout", "时间线"),
                                     ("inspector", "view", "导出设置")):
-            toggle = button(glyph, "", "显示或隐藏" + desc, self.reflow, size=21)
+            toggle = button(glyph, "", "显示或隐藏" + desc, self.reflow, size=18)
             toggle.setCheckable(True)
             toggle.setProperty("panel", True)
             toggle.setChecked(True)
@@ -452,14 +469,17 @@ class SubmissionWindow(QMainWindow):
         view.setContentsMargins(0, 0, 0, 0)
         view.setSpacing(0)
         self.monitor_bar, row = bar("viewerBar")
-        row.addWidget(label("原片", "field"))
+        self.make_review_controls(row)
         row.addWidget(line(True))
         self.source_meta = label("", "muted")
         self.source_meta.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         row.addWidget(self.source_meta, 1)
+        self.load_result = button("", "对比…", "载入已有成片，与当前原片同步对比", self.choose_review, "flat")
+        self.load_result.hide()
+        row.addWidget(self.load_result)
         self.view_scale = self.choice("预览缩放", {"1": "适应窗口", "1.5": "放大 1.5 倍", "2": "放大 2 倍"})
         self.view_scale.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
-        self.view_scale.setFixedWidth(112)
+        self.view_scale.setFixedWidth(93)
         self.view_scale.currentIndexChanged.connect(self.scale_view)
         row.addWidget(self.view_scale)
         row.addWidget(line(True))
@@ -507,6 +527,216 @@ class SubmissionWindow(QMainWindow):
         self.setTabOrder(self.preset, self.resolution)
         self.setStyleSheet(STUDIO_STYLE)
         self.reflow()
+
+    def make_review_controls(self, row):
+        self.source_title = label("原片", "field")
+        row.addWidget(self.source_title)
+        self.mode_bar = QFrame()
+        self.mode_bar.setObjectName("reviewTabs")
+        self.mode_bar.setFixedHeight(29)
+        layout = QHBoxLayout(self.mode_bar)
+        layout.setContentsMargins(2, 2, 2, 2)
+        layout.setSpacing(1)
+        self.review_group = QButtonGroup(self.mode_bar)
+        self.modes = {}
+        for i, (key, title) in enumerate((("source", "原片"), ("split", "并排对比"), ("output", "成片"))):
+            item = button("", title, f"{title}（Alt+{i + 1}）",
+                          lambda _, mode=key: self.switch_review(mode), "review")
+            item.setCheckable(True)
+            item.setFocusPolicy(Qt.NoFocus)
+            self.review_group.addButton(item)
+            self.modes[key] = item
+            layout.addWidget(item)
+            QShortcut(QKeySequence(f"Alt+{i + 1}"), self).activated.connect(item.click)
+        self.modes["source"].setChecked(True)
+        row.addWidget(self.mode_bar)
+        self.mode_bar.hide()
+        self.cuda_unavailable = False
+        self.proxy = PreviewProxy(self)
+        self.proxy.progress.connect(self.proxy_progress)
+        self.proxy.ready.connect(self.proxy_ready)
+        self.proxy.failed.connect(self.proxy_failed)
+        self.mode = "source"
+        self.next_labels = ()
+        self.review_file = None
+        self.review_info = {}
+        self.review_fps = 24.
+        self.resume_play = False
+        self.proxy_failed_once = False
+
+    def choose_review(self):
+        if self.worker or self.probe or not self.prepared_video:
+            return
+        path, _ = QFileDialog.getOpenFileName(self, "选择与原片对照的成片", str(self.destination),
+                                              "视频 (*.mp4 *.mov *.mkv *.webm *.m4v *.avi);;所有文件 (*)")
+        if path:
+            self.open_review(path)
+
+    def open_review(self, path):
+        if not self.prepared_video or self.worker or self.probe:
+            return
+        self.pause_preview()
+        self.set_input_enabled(False)
+        self.preview_notice("正在读取成片…")
+        self.probe = ReviewProbe(path, self)
+        self.probe.finished.connect(self.review_probed)
+        self.probe.start()
+
+    def review_probed(self):
+        probe, self.probe = self.probe, None
+        probe.deleteLater()
+        if self.closing:
+            self.close()
+            return
+        self.set_input_enabled(True)
+        if probe.error:
+            self.preview_notice(probe.error)
+            return
+        if abs((probe.info.get("duration") or 0) - self.preview_duration) > max(.15, 2 / self.fps_value):
+            self.preview_notice("片长不符，请选择与原片时长相同的成片")
+            return
+        self.attach_review(probe.path, probe.info)
+
+    @staticmethod
+    def video_label(info):
+        width = info.get("display_width") or info.get("width")
+        height = info.get("display_height") or info.get("height")
+        fps = float(info.get("fps") or Fraction(info.get("fps_fraction") or "24"))
+        return f"{width} × {height}   ·   {fps:g} fps"
+
+    def attach_review(self, path, info):
+        self.pause_preview()
+        self.stop_still()
+        self.proxy.cancel()
+        self.proxy_failed_once = False
+        self.review_file = Path(path)
+        self.review_info = info
+        self.proxy_percent = 0
+        self.review_fps = float(info.get("fps") or Fraction(info.get("fps_fraction") or "24"))
+        self.source_title.hide()
+        self.mode_bar.show()
+        self.load_result.hide()
+        self.show_dock(False)
+        self.switch_review("split", force=True)
+
+    def drop_review(self):
+        self.pause_preview()
+        self.stop_still()
+        self.proxy.cancel()
+        self.review_file = None
+        self.review_info = {}
+        self.stage.split_labels = self.next_labels = ()
+        self.mode = "source"
+        self.modes["source"].setChecked(True)
+        self.mode_bar.hide()
+        self.source_title.show()
+        self.timeline.end = self.preview_end
+
+    @staticmethod
+    def hdr_type(info):
+        if info.get("color_transfer") == "smpte2084":
+            return "pq"
+        if info.get("color_transfer") == "arib-std-b67" or info.get("dv_compatibility") == 4:
+            return "hlg"
+        return ""
+
+    def preview_inputs(self, *, exact=False):
+        """Video comes from a single shared FFmpeg clock. Never sum both audio tracks."""
+        split = self.mode == "split"
+        source = self.mode == "source"
+        proxy = not source and self.proxy.path and not exact
+        result = self.proxy.path if proxy else str(self.review_file or "")
+        output_hdr = "" if proxy else self.hdr_type(self.review_info)
+        output_fps = self.proxy.fps if proxy else self.review_fps
+        info = self.info if source else self.review_info
+        path = str(self.prepared_video) if source or split else result
+        stream = self.preview_stream if source or split else "V:0"
+        audio = (self.soundtrack if source and not self.review_file else "") or (
+            str(self.prepared_video) if source else str(self.review_file))
+        muted = not (info.get("audio_streams") or info.get("audio_codec") not in (None, "", "none")
+                     or (source and not self.review_file and self.soundtrack))
+        params = dict(compare_path=result if split else "",
+                      hdr=self.hdr_type(self.info) if source or split else output_hdr,
+                      compare_hdr=output_hdr,
+                      source_fps=self.fps_value if source or split else output_fps,
+                      compare_fps=output_fps if split else None,
+                      fps=min(60., self.fps_value if source else output_fps))
+        return path, stream, str(audio), muted, params
+
+    def update_monitor(self):
+        if not self.info:
+            return
+        if self.mode == "source":
+            note = self.video_label(self.info)
+        elif self.proxy.busy:
+            return
+        else:
+            note = self.video_label(self.review_info) if self.mode == "output" else "同步播放"
+            if self.proxy.path:
+                note += f"    ·    预览 {self.proxy.fps:g} fps"
+        self.source_meta.setText(note)
+        self.source_meta.setToolTip(note if self.mode == "source" else f"{self.review_file}\n{note}")
+
+    def switch_review(self, mode, *, force=False):
+        if not self.review_file or self.worker or self.probe:
+            self.modes[self.mode].setChecked(True)
+            return
+        if self.mode == mode and not force:
+            return
+        resume = self.player.playing or self.resume_play
+        self.pause_preview()
+        self.stop_still()
+        self.mode = mode
+        self.modes[mode].setChecked(True)
+        self.next_labels = (("原片    " + self.video_label(self.info),
+                             "成片    " + self.video_label(self.review_info)) if mode == "split" else ())
+        rate = self.fps_value if mode == "source" else self.review_fps
+        self.timeline.end = max(0., self.preview_duration - 1 / rate)
+        self.timeline.setPosition(self.timeline.confirmed)
+        self.timeline.confirmed = self.timeline.position
+        self.update_time(self.timeline.position)
+        self.update_monitor()
+        if mode != "source":
+            width, height = (self.review_info.get(k) or 0 for k in ("width", "height"))
+            if (not self.proxy.path and not self.proxy.busy and not self.proxy_failed_once
+                    and width * height * self.review_fps > 3840 * 2160 * 30):
+                self.proxy_progress(0)
+                self.proxy.prepare(str(self.review_file), self.preview_duration,
+                                   hdr=self.hdr_type(self.review_info), fps=min(60., self.review_fps),
+                                   directory=self.destination if self.destination.is_dir() else None)
+            elif self.proxy.busy:
+                self.proxy_progress(getattr(self, "proxy_percent", 0))
+        self.resume_play = resume
+        self._read_preview(self.timeline.position)
+
+    def proxy_progress(self, percent):
+        self.proxy_percent = percent
+        if self.mode != "source":
+            self.preview_notice(f"准备流畅预览   {percent}%")
+
+    def proxy_ready(self, path):
+        if not self.review_file or self.mode == "source" or self.worker or self.probe:
+            return
+        self.update_monitor()
+        if not self.player.playing:
+            self.stop_still()
+            self._read_preview(self.timeline.position)
+
+    def proxy_failed(self, reason):
+        self.proxy_failed_once = True
+        if self.mode != "source":
+            self.preview_notice(reason + "，使用原文件预览")
+            if self.resume_play and not self.preview_process:
+                self.resume_play = False
+                self.toggle_play()
+
+    def stop_still(self):
+        self.pending_seek = None
+        process = self.preview_process or self.thumbnail_process
+        self.preview_process = self.thumbnail_process = None
+        if process is not None:
+            process.kill()
+            process.waitForFinished(800)
 
     def make_status(self):
         self.stage.dock.installEventFilter(self.stage)
@@ -556,7 +786,7 @@ class SubmissionWindow(QMainWindow):
         titles = {key: preset.title for key, preset in PRESETS.items()}
         self.preset = self.choice("参数预设", {**titles, "custom": "自定义"})
         self.preset.setObjectName("preset")
-        self.preset.setFixedHeight(39)
+        self.preset.setFixedHeight(32)
         for key, preset in PRESETS.items():
             self.preset.setItemData(self.preset.findData(key), preset.description, Qt.ToolTipRole)
         self.controls.addWidget(self.preset)
@@ -585,7 +815,9 @@ class SubmissionWindow(QMainWindow):
             "1440p": "1440p   ·   2560 × 1440", "1080p": "1080p   ·   1920 × 1080",
             "720p": "720p   ·   1280 × 720", "source": "跟随原片", "custom": "自定义尺寸…",
         })
-        self.resolution.setToolTip("标准尺寸随横竖屏调整，画面等比缩放并居中补边。")
+        self.resolution.setToolTip("所选尺寸为上限，实际输出按原片比例计算，尺寸会自动适配横竖屏。")
+        self.aspect = self.choice("画幅", {"source": "沿用原片比例", "canvas": "固定画布 · 补边"})
+        self.aspect.setToolTip("沿用原片比例不加黑边。固定画布会等比缩放并居中补边。")
         self.fps = self.choice("帧率", {
             "120": "120 fps", "120000/1001": "119.88 fps", "100": "100 fps", "60": "60 fps",
             "60000/1001": "59.94 fps", "50": "50 fps", "48": "48 fps", "48000/1001": "47.952 fps",
@@ -641,15 +873,16 @@ class SubmissionWindow(QMainWindow):
         self.model_grid = self.section("画面增强")
         self.sound_grid = self.section("音频")
         for grid, row, title, widget in (
-                (self.video_grid, 0, "分辨率", self.resolution), (self.video_grid, 2, "帧率", self.fps),
+                (self.video_grid, 0, "分辨率", self.resolution), (self.video_grid, 2, "画幅", self.aspect),
+                (self.video_grid, 3, "帧率", self.fps),
                 (self.model_grid, 0, "插帧", self.interpolation), (self.model_grid, 1, "超分", self.sr),
                 (self.sound_grid, 1, "输出", self.audio_mode)):
             grid.addWidget(label(title, "caption"), row, 0)
             grid.addWidget(widget, row, 1)
             widget.currentIndexChanged.connect(self.settings_edited)
         self.video_grid.addWidget(self.dimensions, 1, 1)
-        self.video_grid.addWidget(self.custom_fps, 3, 1)
-        for row, title, value in ((4, "编码", "HEVC 10-bit"), (5, "色彩", "Dolby Vision 8.4")):
+        self.video_grid.addWidget(self.custom_fps, 4, 1)
+        for row, title, value in ((5, "编码", "HEVC 10-bit"), (6, "色彩", "Dolby Vision 8.4")):
             self.video_grid.addWidget(label(title, "caption"), row, 0)
             field = label(value, "readonly")
             field.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
@@ -778,42 +1011,42 @@ class SubmissionWindow(QMainWindow):
         w, h = self.width(), self.height()
         focus = self.expand.isChecked()
         small, short = w < 810, h < 820
-        self.header.layout().setContentsMargins(9 if small else 19, 0, 9 if small else 19, 0)
-        self.header.layout().setSpacing(4 if small else 11)
-        self.header.setFixedHeight(54 if short else 64)
+        self.header.layout().setContentsMargins(8 if small else 14, 0, 8 if small else 14, 0)
+        self.header.layout().setSpacing(4 if small else 8)
+        self.header.setFixedHeight(45 if short else 50)
         self.total.setVisible(not small)
         self.tools.layout().setSpacing(5 if small else 10)
-        self.controls.setContentsMargins(15 if short else 20, 8 if short else 14, 15 if short else 20, 6)
-        self.controls.setSpacing(3 if short else 5)
-        self.groups.setSpacing(1 if short else 3)
+        self.controls.setContentsMargins(12 if short else 16, 6 if short else 10, 12 if short else 16, 5)
+        self.controls.setSpacing(2 if short else 4)
+        self.groups.setSpacing(1 if short else 2)
         for section, body in self.sections:
-            body.layout().setVerticalSpacing(0 if short else 3)
-            section.setFixedHeight(27 if short else 32)
-        for field in (self.resolution, self.fps, self.interpolation, self.sr, self.audio_mode, self.bitrate):
-            field.setMinimumHeight(27 if short else 33)
-        self.footer.setFixedHeight(41 if short else 49)
+            body.layout().setVerticalSpacing(0 if short else 2)
+            section.setFixedHeight(23 if short else 26)
+        for field in (self.resolution, self.aspect, self.fps, self.interpolation, self.sr, self.audio_mode, self.bitrate):
+            field.setMinimumHeight(23 if short else 26)
+        self.footer.setFixedHeight(32 if short else 37)
         self.brand.setVisible(w >= 750)
         self.header_rule.setVisible(w >= 750)
         self.summary.setVisible(w >= 740)
         self.panes["shots"].setVisible(w >= 980)
         self.sidebar.setVisible(w >= 980 and self.panes["shots"].isChecked() and not focus)
-        self.sidebar.setFixedWidth(max(170, min(256, round(w * .135))))
+        self.sidebar.setFixedWidth(max(165, min(226, round(w * .126))))
         self.inspector.setVisible(not focus and self.panes["inspector"].isChecked())
         self.workspace.setDirection(QBoxLayout.TopToBottom if small else QBoxLayout.LeftToRight)
-        self.inspector.setMinimumWidth(0 if small else min(390, max(309, round(w * .215))))
+        self.inspector.setMinimumWidth(0 if small else min(352, max(285, round(w * .202))))
         self.inspector.setMaximumWidth(16777215 if small else self.inspector.minimumWidth())
         self.inspector.setMinimumHeight(530 if small else 220)
         self.viewer.setMinimumHeight((260 if small else 210) if not focus else 240)
         self.viewer.setMaximumHeight(max(260, int(w * .55) + 48) if small and not focus else 16777215)
         for bar_widget in (self.settings_bar, self.shot_bar, self.monitor_bar, self.tools):
-            bar_widget.setFixedHeight(41 if short else 50)
+            bar_widget.setFixedHeight(35 if short else 39)
         self.tool_title.setVisible(not small)
         self.tools.layout().setContentsMargins(10 if small else 20, 0, 10 if small else 20, 0)
         for control in (self.zoom_in, self.zoom_out, self.zoom):
             control.setVisible(not small)
         self.tools.setVisible(not focus and self.panes["timeline"].isChecked())
         self.timeline.setVisible(not focus and self.panes["timeline"].isChecked())
-        self.timeline.setFixedHeight(max(100, min(192, round(h * .172))) if not short else 118)
+        self.timeline.setFixedHeight(max(100, min(174, round(h * .156))) if not short else 106)
         self.footer.setVisible(not focus)
         self.stage.place_dock()
 
@@ -831,10 +1064,12 @@ class SubmissionWindow(QMainWindow):
             super().keyPressEvent(event)
 
     def update_time(self, seconds):
-        self.current.setText(timecode(seconds, self.fps_value))
-        self.total.setText(" /   " + timecode(self.timeline.duration, self.fps_value))
+        fps = self.fps_value if self.mode == "source" else self.review_fps
+        self.current.setText(timecode(seconds, fps))
+        self.total.setText(" /   " + timecode(self.timeline.duration, fps))
 
     def preview_frame(self, image, seconds):
+        self.stage.split_labels = self.next_labels
         self.stage.setFrame(image)
         self.timeline.setPosition(seconds)
         self.timeline.confirmed = self.timeline.position
@@ -842,28 +1077,32 @@ class SubmissionWindow(QMainWindow):
         self.update_time(self.timeline.position)
 
     def pause_preview(self):
+        self.resume_play = False
         self.player.stop()
         self.stage.transport.set_playing(False)
 
     def toggle_play(self):
         if self.worker or self.probe or not self.stage.fit_frame or not self.prepared_video:
             return
-        if self.player.playing:
+        if self.player.playing or self.resume_play:
             self.pause_preview()
             return
-        if self.preview_process:
+        if self.preview_process or (self.mode != "source" and self.proxy.busy):
+            self.resume_play = True
+            self.stage.transport.set_playing(True)
             return
         self.pending_seek = None
         start = self.timeline.confirmed
-        if self.preview_duration and start >= self.preview_end - .0001:
+        if self.preview_duration and start >= self.timeline.end - .0001:
             start = 0.
+        path, stream, audio, muted, params = self.preview_inputs()
         self.stage.transport.set_playing(True)
-        self.player.play(str(self.prepared_video), start, self.preview_duration, self.preview_stream,
-                         str(self.soundtrack or ""), not (self.soundtrack or self.info.get("audio_streams")))
+        self.player.play(path, start, self.preview_duration, stream, audio, muted, **params)
 
     def step_preview(self, direction):
-        self.pause_preview()
-        self.seek_preview(self.timeline.position + direction / self.fps_value)
+        fps = self.fps_value if self.mode == "source" else self.review_fps
+        tick = int(self.timeline.position * fps + 1e-6) + direction
+        self.seek_preview(tick / fps, exact=True)
 
     def preview_notice(self, reason):
         self.source_meta.setToolTip(reason)
@@ -944,22 +1183,22 @@ class SubmissionWindow(QMainWindow):
         self.switch_shots()
         self._read_preview(0., 0)
 
-    def seek_preview(self, seconds):
+    def seek_preview(self, seconds, *, exact=False):
         if not getattr(self, "preview_duration", 0) or self.worker or self.probe:
             return
         self.pause_preview()
-        seconds = min(self.preview_end, max(0., seconds))
+        seconds = min(self.timeline.end, max(0., seconds))
         self.timeline.setPosition(seconds)
         self.update_time(seconds)
         if self.preview_process or self.thumbnail_process:
             # Coalesce a drag into the latest position. Keep the first frame for tile 0.
-            self.pending_seek = seconds
+            self.pending_seek = (seconds, exact)
             if self.thumbnail_process:
                 self.thumbnail_process.kill()
             return
-        self._read_preview(seconds)
+        self._read_preview(seconds, exact=exact)
 
-    def _read_preview(self, seconds, index=None):
+    def _read_preview(self, seconds, index=None, *, exact=False, cpu=False):
         """Decode a single frame. Index 0 doubles as the first full-size preview."""
         process = QProcess(self)
         if index:
@@ -969,7 +1208,10 @@ class SubmissionWindow(QMainWindow):
         timeout = QTimer(process)
         timeout.setSingleShot(True)
         timeout.timeout.connect(process.kill)
-        timeout.start(6000)
+        direct = (self.mode != "source" and not index and (exact or not self.proxy.path)
+                  and (self.review_info.get("width") or 0) * (self.review_info.get("height") or 0) >= 3840 * 2160)
+        cuda = direct and not cpu and not self.cuda_unavailable
+        timeout.start(45000 if direct else 10000)
 
         def finish(*_):
             timeout.stop()
@@ -978,6 +1220,10 @@ class SubmissionWindow(QMainWindow):
                 return  # Closed or replaced while decoding.
             self.preview_process = self.thumbnail_process = None
             image = QImage.fromData(bytes(process.readAllStandardOutput()), "PNG")
+            if (image.isNull() and cuda and self.pending_seek is None and not self.worker and not self.closing):
+                self.cuda_unavailable = True
+                self._read_preview(seconds, index, exact=exact, cpu=True)
+                return
             if not index:
                 if not image.isNull():
                     self.preview_frame(image, seconds)
@@ -996,13 +1242,21 @@ class SubmissionWindow(QMainWindow):
                 return
             if self.pending_seek is not None:
                 target, self.pending_seek = self.pending_seek, None
-                self._read_preview(target)
+                self._read_preview(target[0], exact=target[1])
+            elif self.resume_play and not index and not (self.mode != "source" and self.proxy.busy):
+                self.resume_play = False
+                self.toggle_play()
             elif not image.isNull():
                 self.continue_thumbnails()
 
         process.finished.connect(finish)
         process.errorOccurred.connect(lambda err: finish() if err == QProcess.FailedToStart else None)
-        size = "192:128" if index else "1280:960"
+        if not index:
+            path, stream, _, _, params = self.preview_inputs(exact=exact)
+            args = preview_command(path, seconds, stream, still=True, width=1440, height=900, cuda=cuda, **params)
+            process.start(str(args[0]), [str(v) for v in args[1:]])
+            return
+        size = "192:128"
         process.start(str(self.preview_exe), [
             "-nostdin", "-v", "error", "-ss", f"{seconds:.6f}", "-threads", "2", "-i", str(self.preview_path),
             "-map", f"0:{self.preview_stream}", "-frames:v", "1", "-filter_threads", "1", "-vf",
@@ -1018,17 +1272,12 @@ class SubmissionWindow(QMainWindow):
 
     def clear_preview(self):
         self.pause_preview()
+        self.drop_review()
         self.stop_overview()
         self.shots.load([])
         self.shot_times = []
         self.shot_mode.setChecked(False)
         self.preview_duration = 0
-        self.pending_seek = None
-        process = self.preview_process or getattr(self, "thumbnail_process", None)
-        self.preview_process = self.thumbnail_process = None
-        if process is not None:
-            process.kill()
-            process.waitForFinished(1500)
         self.timeline.reset(0)
         self.stage.setFrame()
         self.frame_caption.setText("")
@@ -1107,6 +1356,8 @@ class SubmissionWindow(QMainWindow):
     def apply_preset(self):
         preset = PRESETS.get(self.preset.currentData())
         if preset:
+            with QSignalBlocker(self.aspect):
+                self.aspect.setCurrentIndex(0)
             for name, value in preset.options().items():
                 field = getattr(self, name)
                 with QSignalBlocker(field):
@@ -1127,8 +1378,14 @@ class SubmissionWindow(QMainWindow):
             options["fps"] = f"{self.custom_fps.value():.3f}".rstrip("0").rstrip(".")
         return options
 
-    def export_plan(self):
+    def job_options(self):
         options = self.desktop_options()
+        if self.resolution.currentData() == "custom" or self.aspect.currentData() == "canvas":
+            options["fit_source"] = self.aspect.currentData() == "source"
+        return options
+
+    def export_plan(self):
+        options = self.job_options()
         mode = options["audio_mode"]
         if not self.info:
             preset = PRESETS.get(self.preset.currentData())
@@ -1198,6 +1455,16 @@ class SubmissionWindow(QMainWindow):
         self.stage.place_dock()
 
     def refresh_settings(self):
+        self.aspect.setEnabled(self.resolution.currentData() != "source")
+        with QSignalBlocker(self.resolution):
+            for index, (key, bounds) in enumerate(RESOLUTIONS.items()):
+                w, h = bounds
+                if self.info:
+                    try:
+                        (w, h), _ = _delivery_size(self.info, key, fit_source=self.aspect.currentData() == "source")
+                    except ValueError:
+                        pass
+                self.resolution.setItemText(index, f"{key.upper() if key.endswith('k') else key}   ·   {w} × {h}")
         self.show_recommendation()
         self.dimensions.setVisible(self.resolution.currentData() == "custom")
         self.custom_fps.setVisible(self.fps.currentData() == "custom")
@@ -1258,6 +1525,9 @@ class SubmissionWindow(QMainWindow):
         self.model_hint.clear()
         for field in (self.interpolation, self.sr):
             field.setItemText(0, "自动 · 按片源选择")
+        self.load_result.setVisible(bool(self.video_path and not self.review_file))
+        if self.review_file:
+            self.update_monitor()
         self.detail.setStyleSheet("")
         try:
             plan = self.export_plan()
@@ -1324,7 +1594,8 @@ class SubmissionWindow(QMainWindow):
 
     def set_input_enabled(self, enabled):
         for field in (self.primary, self.next_video, self.parameters, self.preset, self.suggestion, self.change_folder,
-                      self.timeline, self.shots, self.shot_mode, self.resolve_audio, self.reset, self.import_here):
+                      self.timeline, self.shots, self.shot_mode, self.resolve_audio, self.reset, self.import_here,
+                      self.load_result, self.mode_bar):
             field.setEnabled(enabled)
         self.add_sound.setEnabled(enabled and self.audio_mode.currentData() != "none")
         self.export_button.setEnabled(enabled and bool(self.video_path))
@@ -1386,10 +1657,15 @@ class SubmissionWindow(QMainWindow):
             self.centralWidget().ensureWidgetVisible(self.inspector)
             return
         self.pause_preview()
+        if self.review_file:
+            self.drop_review()
+            self._read_preview(min(self.timeline.position, self.preview_end))
+            self.load_result.show()
+            self.update_monitor()
         self.resume_overview = self.overview is not None
         self.stop_overview()
         self.shots.stop()
-        options = self.desktop_options()
+        options = self.job_options()
         bitrate = self.bitrate.currentData() if self.audio_mode.currentData() in AUDIO_BITRATES_KBPS else None
         job = ExportThread(self.prepared_video, self.soundtrack, self.destination, self,
                            options=options, bitrate=bitrate,
@@ -1443,6 +1719,8 @@ class SubmissionWindow(QMainWindow):
         self.next_video.show()
         self.change_folder.hide()
         self.folder.show()
+        self.pending_result_info = report.get("media") or {}
+        self.load_result.hide()
 
     def error(self, message):
         cancelled = self.worker is not None and self.worker.cancel_event.is_set()
@@ -1470,6 +1748,16 @@ class SubmissionWindow(QMainWindow):
         if self.closing:
             self.close()
             return
+        try:
+            can_review = self.exported and self.preview_duration and self.exported.stat().st_size
+        except OSError:
+            can_review = False
+        if can_review:
+            info = self.pending_result_info
+            if info.get("width") and info.get("fps"):
+                self.attach_review(self.exported, info)
+            else:
+                self.open_review(self.exported)
         # An immediate export may have interrupted the first pass over the media.
         if self.resume_overview:
             self.resume_overview = False
@@ -1505,6 +1793,7 @@ def main(argv=None):
     opts.add_argument("--smoke", action="store_true", help=argparse.SUPPRESS)
     args = opts.parse_args(argv)
     import PyQt5
+    QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
     QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
     plugins = Path(PyQt5.__file__).resolve().parent / "Qt5" / "plugins"
@@ -1512,7 +1801,7 @@ def main(argv=None):
         QApplication.setLibraryPaths([str(plugins)])
     app = QApplication([sys.argv[0]])
     app.setStyle("Fusion")
-    app.setFont(QFont("Microsoft YaHei UI", 12))
+    app.setFont(QFont("Microsoft YaHei UI", 9))
     configure_application(app)
     window = SubmissionWindow(args.output_dir)
     use_system_caption(window)

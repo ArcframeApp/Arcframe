@@ -1,10 +1,13 @@
 """Cadence and cut protection checks without requiring Vulkan on CI."""
 from fractions import Fraction
 from pathlib import Path
+import importlib.util
 import struct
 import tempfile
 import unittest
 from unittest.mock import patch
+
+import numpy as np
 
 from pipeline import Pipeline, PipelineCancelled, PipelineError
 from video_sr import InferenceUnavailable, PNG
@@ -94,6 +97,58 @@ class Rife425Tests(unittest.TestCase):
         actual = self.render(4, [15], "24000/1001", "120")
         self.assertEqual(actual[11:15], [b"2"] * 4)
         self.assertEqual(actual[15:], [b"3"] * 5)
+
+    def test_correction_is_selective_and_preserves_occlusions(self):
+        a = np.full((52, 96, 3), 40, np.uint8)
+        self.assertIsNone(rife._slow_pair(a, a))
+        self.assertIsNone(rife._slow_pair(a, a + 80))
+        b = a.copy()
+        b[:, :12] += 10
+        b[2, 2] = 240
+        pair = rife._slow_pair(a, b)
+        linear = a.copy()
+        linear[:, :12] += 2
+        self.assertIsNone(rife._steady_frame(pair, linear, .2))
+        late = a.copy()
+        late[2, 2] = 124  # Strong edge.
+        late[10, 10] = 200  # Object visible only between the two samples.
+        corrected = rife._steady_frame(pair, late, .2)
+        self.assertEqual(corrected[0, 0, 0], 42)
+        np.testing.assert_array_equal(corrected[2, 2], late[2, 2])
+        np.testing.assert_array_equal(corrected[10, 10], late[10, 10])
+        np.testing.assert_array_equal(corrected[:, 12:], a[:, 12:])
+
+    @unittest.skipUnless(importlib.util.find_spec("PyQt5"), "requires Qt PNG support")
+    def test_animated_pan_regularizes_only_synthetic_ticks_and_never_a_cut(self):
+        size = (97, 53)  # Include PNG row padding.
+        a = np.full((53, 97, 3), 40, np.uint8)
+        b = a + 1
+        b[:, :12] = 50
+        frames = [rife.png_bytes(x) for x in (a, b, a + 160)]
+        self.job.cfg["picture_plan"].update(source_size=size, style_analysis={"style": "animation"})
+        self.job.info = {"duration": "0.125"}
+        self.job.cut_frames = {2: 10}
+
+        def eased(command, cwd):
+            # A 5x RIFE interval with most displacement on its middle tick.
+            target = command[command.index("-o") + 1]
+            for n, value in enumerate((1, 3, 7, 9), start=2):
+                prediction = a.copy()
+                prediction[:, :12] += value
+                (target / f"{n:08d}.png").write_bytes(rife.png_bytes(prediction))
+
+        self.job._run = eased
+        with patch.object(rife, "_installed", return_value=self.folder):
+            result = list(rife.interpolate(self.job, self.folder, frames, self.folder, {10}, self.stats))
+        self.assertEqual(len(result), 15)
+        self.assertEqual(result[::5], frames)
+        self.assertEqual(result[5:], [frames[1]] * 5 + [frames[2]] * 5)
+        self.assertEqual(self.stats["cadence_corrected_frames"], 4)
+        rgb = np.stack([rife.png_pixels(image, *size) for image in result[:6]])
+        np.testing.assert_array_equal(rgb[:, 0, 0, 0], [40, 42, 44, 46, 48, 50])
+        # The low-amplitude ramp must not flip the entire background in one tick.
+        background = rgb[:, :48, 12:96].mean(axis=(1, 2, 3))
+        np.testing.assert_allclose(np.diff(background), .2, atol=.051)
 
     def test_reject_missing_or_corrupt_engine_without_substitution(self):
         with patch.dict("os.environ", DOLBY_RIFE425_DIR=str(self.folder)):
