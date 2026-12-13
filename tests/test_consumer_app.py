@@ -104,6 +104,29 @@ def exercise(case, directory):
         QTest.keyClicks(field, text.replace(".", field.locale().decimalPoint()))
         field.interpretText()
 
+    def apply_recommendation(w):
+        recommendation = w.recommendation
+        assert w.recommend_button.isVisible() and w.recommend_button.isEnabled()
+        assert w.recommend_reason.isVisible() and w.recommend_reason.text().strip()
+        picture = {name: recommendation[name] for name in ("resolution", "fps")}
+        before = w.desktop_options()
+        QTest.mouseClick(w.recommend_button, Qt.LeftButton)
+        assert w.preset.currentData() == "custom"
+        options = w.desktop_options()
+        assert options == {**before, **picture}
+        # The 96 × 64 fixture doubles without padding. The menu stores "custom",
+        # while the two spin boxes provide the actual export dimensions.
+        assert w.resolution.currentData() == "custom" and w.dimensions.isVisible()
+        assert options["resolution"] == recommendation["resolution"] == "192x128"
+        assert (w.pixel_width.value(), w.pixel_height.value()) == (recommendation["width"],
+                                                                  recommendation["height"]) == (192, 128)
+        assert w.fps.currentData() == options["fps"] == recommendation["fps"]
+        rate = w.info["fps_fraction"] if options["fps"] == "source" else options["fps"]
+        assert Fraction(rate) == Fraction(recommendation["target_fps"])
+        assert Path(w.soundtrack) == audio
+        assert w.destination == output and Path(w.save_label.toolTip()) == output
+        assert w.worker is None and not calls and not list(output.glob("*.mp4"))
+
     def scenario(w):
         assert w.isVisible() and w.isMaximized() and not w.isFullScreen()
         assert w.windowTitle() == "弧光 Arcframe"
@@ -116,6 +139,7 @@ def exercise(case, directory):
         expected = source
         if case != "custom":
             assert not w.export_button.isEnabled()
+            assert w.recommendation is None and not w.recommend_button.isVisible()
             select(w.preset, preset)
         if case == "custom":
             # The shell/command-line entry also imports without kicking off an export.
@@ -224,6 +248,7 @@ def exercise(case, directory):
             assert drop(w, [audio])
             wait_for(lambda: w.probe is None and w.soundtrack and Path(w.soundtrack) == audio)
             assert not calls and not w.export_button.isEnabled()
+            assert w.recommendation is None and not w.recommend_button.isVisible()
             assert drop(w, [source])
         else:
             with patch.object(ui.QFileDialog, "getOpenFileName", return_value=(str(audio), "")):
@@ -243,6 +268,12 @@ def exercise(case, directory):
             assert drop(w, [source])
 
         ready(w, expected)
+        if case == "audio_first":
+            # Applying a suggestion from a named preset must also enter custom mode.
+            assert w.preset.currentData() == preset and w.recommend_button.isVisible()
+            apply_recommendation(w)
+            assert w.audio_mode.currentData() == "copy"
+            select(w.preset, preset)
         if case in ("picker", "drop_pair"):
             # Missing sound and incompatible PCM should both stop before the worker starts.
             assert w.preset.currentData() == "standard" and w.audio_mode.currentData() == "copy"
@@ -258,6 +289,16 @@ def exercise(case, directory):
                 QTest.mouseClick(w.resolve_audio, Qt.LeftButton)
                 assert w.preset.currentData() == "custom" and w.audio_mode.currentData() == "aac"
                 assert not w.problem and not calls
+                select(w.resolution, "8k")
+                select(w.fps, "30")
+                select(w.interpolation, "mci")
+                select(w.sr, "off")
+                select(w.bitrate, 256)
+                apply_recommendation(w)
+                assert w.bitrate.currentData() == 256
+                QTest.mouseClick(w.reset, Qt.LeftButton)
+                assert w.preset.currentData() == "master" and w.desktop_options() == ui.DEFAULTS
+                assert w.worker is None and not calls
                 select(w.preset, "light")
         assert not w.problem, w.problem
         QTest.mouseClick(w.export_button, Qt.LeftButton)
@@ -272,8 +313,14 @@ def exercise(case, directory):
             assert Path(cfg["audio"]) == audio
         if case in ("drop_pair", "cancel_retry", "custom"):
             assert cfg["audio_mode"] == "aac" and cfg["audio_bitrate_kbps"] == 192
-            assert cfg["picture_plan"]["sr_method"] == "native"
-            assert cfg["picture_plan"]["interpolation"] == "mci"
+            plan = cfg["picture_plan"]
+            if case == "custom":
+                assert plan["sr_method"] == "native" and plan["interpolation"] == "mci"
+            else:
+                # Verify the requested policy independently of the local model inventory.
+                assert plan["sr_preference"] == plan["interpolation_preference"] == "auto"
+                assert plan["sr_method"] in ("realesrgan_x4plus", "animesr_v2")
+                assert plan["interpolation"] in ("mci", "rife425")
         elif case in ("native", "audio_first"):
             assert cfg["audio_mode"] == "copy" and "audio_bitrate_kbps" not in cfg
             assert w.audio_info["audio_streams"][0]["codec_name"] == "aac"
@@ -287,7 +334,8 @@ def exercise(case, directory):
             target = (3840, 2160, "60")
         assert (cfg["width"], cfg["height"], cfg["target_fps"]) == target
         assert w.stop.isVisible()
-        for control in (*controls, w.bitrate, w.primary, w.add_sound, w.change_folder, w.export_button):
+        for control in (*controls, w.bitrate, w.primary, w.add_sound, w.change_folder, w.export_button,
+                        w.recommend_button):
             assert not control.isVisible() or not control.isEnabled()
         assert not drop(w, [source]) and len(calls) == 1, "busy window started a duplicate export"
         if case == "cancel_retry":

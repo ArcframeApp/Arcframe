@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from consumer_picture import make_desktop_job
+from consumer_picture import make_desktop_job, recommend_picture
 from pipeline import Pipeline, PipelineError, find_tool, probe_video
 
 
@@ -19,6 +19,40 @@ def source(rate="24", **changes):
 
 
 class DesktopPictureTests(unittest.TestCase):
+    def test_balanced_size_and_exact_cadence(self):
+        for rate, target in (("24000/1001", "48000/1001"), ("24", "48"), ("25", "50"),
+                             ("30000/1001", "60000/1001"), ("30", "60"), ("60", "source")):
+            with self.subTest(rate=rate):
+                clip = source(rate, width=1920, height=1080)
+                rec = recommend_picture(clip)
+                self.assertEqual((rec["resolution"], rec["fps"]), ("4k", target))
+                cfg = make_desktop_job(clip, "input.mov", resolution=rec["resolution"], fps=rec["fps"],
+                                       audio_mode="copy", installed={})
+                self.assertEqual(cfg["target_fps"], rec["target_fps"])
+                self.assertEqual((rec["width"], rec["height"]), (3840, 2160))
+
+    def test_recommendations_respect_source_limits_and_repeated_frames(self):
+        for clip, size, fps in (
+            (source(width=720, height=1280), "1440p", "48"),
+            (source(width=640, height=480), "1280x960", "48"),
+            (source(width=3840, height=2160, bit_depth=10, color_transfer="smpte2084"), "source", "source"),
+            (source(width=1920, height=1080, pix_fmt="yuv420p10le", bit_depth=10), "source", "source"),
+            (source(stream={"r_frame_rate": "30"}), "720p", "source"),
+            (source(style_analysis={"compared_pairs": 20, "still_pairs": 15}), "720p", "source"),
+            (source(style_analysis={"compared_pairs": 4, "still_pairs": 4}), "720p", "48"),
+            (source("25", stream={"r_frame_rate": "25", "field_order": "tt"}), "720p", "50"),
+            (source("120", width=7680, height=4320), "source", "source"),
+        ):
+            with self.subTest(clip=clip):
+                rec = recommend_picture(clip)
+                self.assertEqual((rec["resolution"], rec["fps"]), (size, fps))
+                self.assertTrue(rec["reason"])
+                if clip["width"] == 720:
+                    self.assertEqual((rec["width"], rec["height"]), (1440, 2560))
+        for clip in ({}, source(dv_profile=5), source(color_primaries="bt2020", color_transfer="unknown"),
+                     source("0"), source("240", width=7680, height=4320)):
+            self.assertIsNone(recommend_picture(clip))
+
     def test_default_plan_only_uses_supplied_probe_and_never_starts_export(self):
         with tempfile.TemporaryDirectory() as tmp, patch("subprocess.run") as process:
             root = Path(tmp)

@@ -63,6 +63,15 @@ def _delivery_size(source, resolution="8k"):
     return canvas, active
 
 
+def _rate_grid(stream, rate):
+    # Some VFR containers expose an average far from the nominal time grid.
+    try:
+        nominal = Fraction(stream.get("r_frame_rate") or rate)
+    except (ValueError, ZeroDivisionError):
+        nominal = rate
+    return nominal, abs(nominal - rate) / rate < Fraction(1, 500)
+
+
 def plan_picture(source, *, master_8k120=False, resolution="8k", fps=None, sr="auto"):
     rate = Fraction(str(source["fps_fraction"]))
     if rate <= 0:
@@ -79,12 +88,7 @@ def plan_picture(source, *, master_8k120=False, resolution="8k", fps=None, sr="a
     wide = source.get("color_primaries") == "bt2020" or source.get("color_space") in ("bt2020nc", "bt2020c")
     hdr = transfer in ("arib-std-b67", "smpte2084") or bool(source.get("dv_profile")) or wide
     interlaced = stream.get("field_order") in ("tt", "bb", "tb", "bt")
-    # Some VFR containers expose an averaged rate very different from the nominal time grid.
-    try:
-        nominal = Fraction(stream.get("r_frame_rate") or rate)
-    except (ValueError, ZeroDivisionError):
-        nominal = rate
-    stable = float(abs(nominal - rate) / rate) < 0.002
+    nominal, stable = _rate_grid(stream, rate)
     pix_fmt = source.get("pix_fmt", "")
     motion_input = source.get("bit_depth") == 8 and pix_fmt in (
         "yuv420p", "yuv422p", "yuv444p", "yuvj420p", "yuvj422p", "yuvj444p", "nv12", "nv21")
@@ -201,6 +205,77 @@ def plan_picture(source, *, master_8k120=False, resolution="8k", fps=None, sr="a
     if target != rate and route != "preserve":
         cfg["fps_override"] = str(target)
     return cfg
+
+
+# Use exact time bases. Decimal rounding here can drift over a long export.
+_DOUBLE_RATES = {"24000/1001": "48000/1001", "24": "48", "25": "50",
+                 "30000/1001": "60000/1001", "30": "60"}
+
+
+def recommend_picture(source):
+    """Suggest one balanced canvas and cadence using the desktop planner's guardrails."""
+    try:
+        return _recommend_picture(source)
+    except (KeyError, TypeError, ValueError, ZeroDivisionError, OverflowError):
+        # A recommendation is optional. Let the normal validation UI explain bad input.
+        return None
+
+
+def _recommend_picture(source):
+    rate = Fraction(str(source["fps_fraction"]))
+    if rate <= 0:
+        return None
+    (w, h), _ = _delivery_size(source, "source")
+    original = plan_picture(source, resolution="source", fps="source")
+    if original["picture_plan"].get("error"):
+        return None
+    stream = source.get("stream", {})
+    analysis = source.get("style_analysis") or {}
+    resolution, fps = "source", "source"
+    spatial = "保留原尺寸"
+    cadence = "保留原帧率"
+    # Test the actual upscale path, including bit depth, chroma format and HDR.
+    # Stay near 2x per edge. Preserve unusual aspect ratios without large borders.
+    if max(w, h) <= 1920 and min(w, h) <= 1080:
+        resolution = f"{w * 2}x{h * 2}"
+        long, short = sorted((w, h), reverse=True)
+        if abs(long / short - 16 / 9) < .02:
+            choices = [(abs(a / long - 2), key) for key, (a, _) in RESOLUTIONS.items()
+                       if 1.5 <= a / long <= 2.5]
+            if choices:
+                resolution = min(choices)[1]
+        trial = plan_picture(source, resolution=resolution, fps="source")
+        if trial["picture_plan"]["sr_method"] == "native":
+            resolution = "source"
+        else:
+            scale = min(trial["width"] / w, trial["height"] / h)
+            spatial = f"按原比例放大 {scale:.2f}".rstrip("0").rstrip(".") + " 倍"
+    if source.get("dv_profile") or source.get("color_transfer") in ("smpte2084", "arib-std-b67"):
+        spatial = "保留 HDR 尺寸"
+    elif (source.get("bit_depth") or 0) > 8:
+        spatial = "保留高位深原尺寸"
+
+    candidate = _DOUBLE_RATES.get(str(rate))
+    interlaced = stream.get("field_order") in ("tt", "bb", "tb", "bt")
+    pairs = analysis.get("compared_pairs", 0)
+    held = analysis.get("still_pairs", 0)
+    if interlaced and candidate:
+        fps, cadence = candidate, "按场频去隔行"
+    elif not _rate_grid(stream, rate)[1]:
+        cadence = "帧间隔不稳，保留原帧率"
+    elif candidate and pairs >= 6 and held / pairs >= .5:
+        cadence = "静帧较多，保留原帧率"
+    elif candidate:
+        trial = plan_picture(source, resolution=resolution, fps=candidate)
+        if trial["picture_plan"]["method"] == "motion_interpolation":
+            fps, cadence = candidate, "按原帧率的 2 倍插帧"
+    elif rate >= 48:
+        cadence = "帧率已高，沿用原帧率"
+    result = plan_picture(source, resolution=resolution, fps=fps)
+    if result["picture_plan"].get("error"):
+        return None
+    return dict(resolution=resolution, fps=fps, width=result["width"], height=result["height"],
+                target_fps=result["target_fps"], reason=f"{spatial}，{cadence}")
 
 
 def _picture_job(cfg, video, output, audio, workspace, *, audio_mode, suffix):

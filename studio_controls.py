@@ -319,6 +319,13 @@ STUDIO_STYLE = """
     QLabel#muted, QLabel#caption { color: #b9b9bf; }
     QLabel#modelHint, QLabel#detail, QLabel#message { font-size: 13px; color: #bdbdc2; }
     QLabel#readonly { padding-right: 24px; font: 15px "Segoe UI"; min-height: 33px; }
+    QLabel#recommendTitle { font-size: 13px; font-weight: 600; color: #ededf0; }
+    QLabel#recommendReason { font-size: 12px; color: #b9b9bf; }
+    QPushButton#apply { padding: 3px 9px; font-size: 13px; color: #f3f3f5;
+        background: #38383b; border: 1px solid #4b4b4e; border-radius: 7px; }
+    QPushButton#apply:hover { background: #49494d; }
+    QPushButton#apply:pressed { background: #303032; }
+    QPushButton#apply:disabled { color: #abaeb1; border-color: transparent; background: transparent; }
     QLabel#current { font: 18px "Consolas"; }
     QLabel#timing { font: 15px "Consolas"; color: #afafb5; }
     QLabel#summary { font-size: 14px; color: #e4e4e7; }

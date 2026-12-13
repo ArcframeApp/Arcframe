@@ -34,7 +34,7 @@ from app_identity import APP_NAME, app_icon, configure_application
 from bili_archive import prepared_inputs
 from consumer_audio import master_audio_plan
 from media_style import classify_video, INTERP_NAMES, SR_NAMES, STYLE_LABELS
-from consumer_picture import make_desktop_job
+from consumer_picture import make_desktop_job, recommend_picture
 from pipeline import AUDIO_BITRATES_KBPS, MP4_COPY_CODECS, Pipeline, PipelineCancelled, find_tool
 from quality import inspect_audio, inspect_media, QualityError
 
@@ -237,18 +237,26 @@ PRESETS = {
                            "8k", "120", audio_mode="atmos_auto"),
     "master_copy": ExportPreset("8K 120 帧 · 原声", "自动匹配画面模型，保留原音轨。适合没有全景声的素材。",
                                 "8k", "120"),
-    "sport": ExportPreset("4K 120 帧 · 运动", "用 RIFE 4.25 补帧，自动选择超分模型。适合低于 120 帧的运动画面。",
-                          "4k", "120", interpolation="rife425"),
+    "upscale8": ExportPreset("8K 原帧率 · 原声", "只调整画面尺寸和色彩，保留原片的帧率与音轨。",
+                             "8k", "source"),
+    "smooth4": ExportPreset("4K 120 帧 · 原声", "需要高帧率播放时使用。自动匹配画面模型，保留原音轨。",
+                            "4k", "120"),
     "cinema_dolby": ExportPreset("4K 60 帧 · 双杜比", "适合 4K 电视和家庭影院。需要 JOC 音轨或已配置的 Atmos 编码器。",
                                  "4k", "60", audio_mode="atmos_auto"),
-    "standard": ExportPreset("4K 60 帧 · 通用", "按片源匹配插帧和超分模型，保留原音轨。适合日常视频。",
+    "standard": ExportPreset("4K 60 帧 · 原声", "自动匹配插帧和超分模型，保留原音轨。",
                              "4k", "60"),
-    "animation": ExportPreset("4K 60 帧 · 二维动画", "RIFE 4.25 + AnimeSR v2。适合低于 60 帧、最高 1080p 的 8-bit SDR 动画。",
-                              "4k", "60", interpolation="rife425", sr="animesr_v2"),
-    "film": ExportPreset("4K 原帧率 · 电影", "只调整画面尺寸和色彩，保留原片的帧率与音轨。",
+    "film": ExportPreset("4K 原帧率 · 原声", "保留原片节奏和音轨，自动选择超分模型。",
                          "4k", "source"),
-    "light": ExportPreset("1080p 60 帧 · 轻量", "用 MCI 补帧，关闭神经网络超分，音频转为 AAC 192 kbps。",
-                          "1080p", "60", interpolation="mci", sr="off", audio_mode="aac", bitrate=192),
+    "hires": ExportPreset("4K 原帧率 · 无损优先", "保留帧率，优先使用可用的高解析音轨。实际输出取决于音源。",
+                          "4k", "source", audio_mode="hires"),
+    "qhd": ExportPreset("1440p 60 帧 · 原声", "输出 2560 × 1440 画面，保留原音轨。",
+                        "1440p", "60"),
+    "light": ExportPreset("1080p 60 帧 · AAC", "自动匹配画面模型，音频编码为 AAC 192 kbps。",
+                          "1080p", "60", audio_mode="aac", bitrate=192),
+    "review": ExportPreset("720p 原帧率 · 预览", "快速检查构图和声音。使用常规缩放，音频编码为 AAC 128 kbps。",
+                           "720p", "source", sr="off", audio_mode="aac", bitrate=128),
+    "motion": ExportPreset("原尺寸 120 帧 · 原声", "保持原尺寸，按需提高帧率，保留原音轨。",
+                           "source", "120", sr="off"),
     "native": ExportPreset("原尺寸原帧率 · 杜比视界", "沿用原片尺寸、帧率和音轨，输出杜比视界 8.4。按需重新编码。",
                            "source", "source", sr="off"),
 }
@@ -552,6 +560,20 @@ class SubmissionWindow(QMainWindow):
         for key, preset in PRESETS.items():
             self.preset.setItemData(self.preset.findData(key), preset.description, Qt.ToolTipRole)
         self.controls.addWidget(self.preset)
+        self.recommendation = None
+        self.suggestion = QWidget()
+        suggest = QGridLayout(self.suggestion)
+        suggest.setContentsMargins(2, 3, 0, 1)
+        suggest.setColumnStretch(0, 1)
+        suggest.setVerticalSpacing(1)
+        suggest.setHorizontalSpacing(5)
+        self.recommend_title = label("", "recommendTitle")
+        self.recommend_reason = info_label("recommendReason")
+        self.recommend_button = button("", "应用", "只应用推荐的分辨率和帧率", self.apply_recommendation, "apply")
+        suggest.addWidget(self.recommend_title, 0, 0)
+        suggest.addWidget(self.recommend_reason, 1, 0, 1, 2)
+        suggest.addWidget(self.recommend_button, 0, 1)
+        self.controls.addWidget(self.suggestion)
         self.parameters = QWidget()
         self.groups = QVBoxLayout(self.parameters)
         self.groups.setContentsMargins(0, 5, 0, 0)
@@ -566,7 +588,8 @@ class SubmissionWindow(QMainWindow):
         self.resolution.setToolTip("标准尺寸随横竖屏调整，画面等比缩放并居中补边。")
         self.fps = self.choice("帧率", {
             "120": "120 fps", "120000/1001": "119.88 fps", "100": "100 fps", "60": "60 fps",
-            "60000/1001": "59.94 fps", "50": "50 fps", "48": "48 fps", "30": "30 fps",
+            "60000/1001": "59.94 fps", "50": "50 fps", "48": "48 fps", "48000/1001": "47.952 fps",
+            "30": "30 fps",
             "30000/1001": "29.97 fps", "25": "25 fps", "24": "24 fps", "24000/1001": "23.976 fps",
             "source": "跟随原片", "custom": "自定义帧率…",
         })
@@ -1050,6 +1073,37 @@ class SubmissionWindow(QMainWindow):
         if path:
             self.start_files([path], as_audio=True)
 
+    def apply_recommendation(self):
+        rec = self.recommendation
+        if self.worker or self.probe or not rec:
+            return
+        # Keep the selected models, soundtrack, codec, bitrate and destination intact.
+        with (QSignalBlocker(self.resolution), QSignalBlocker(self.fps),
+              QSignalBlocker(self.pixel_width), QSignalBlocker(self.pixel_height)):
+            size = self.resolution.findData(rec["resolution"])
+            if size < 0:
+                size = self.resolution.findData("custom")
+                self.pixel_width.setValue(rec["width"])
+                self.pixel_height.setValue(rec["height"])
+            self.resolution.setCurrentIndex(size)
+            self.fps.setCurrentIndex(self.fps.findData(rec["fps"]))
+        self.settings_edited()
+
+    def show_recommendation(self):
+        rec = self.recommendation
+        self.suggestion.setVisible(bool(rec))
+        if not rec:
+            return
+        rate = float(Fraction(rec["target_fps"]))
+        title = f"推荐   {rec['width']} × {rec['height']}  ·  {rate:.3f}".rstrip("0").rstrip(".") + " fps"
+        self.recommend_title.setText(title)
+        self.recommend_reason.setText(rec["reason"])
+        self.suggestion.setToolTip(title + "\n" + rec["reason"] + "。仅调整尺寸和帧率。")
+        options = self.desktop_options()
+        matched = all(options[key] == rec[key] for key in ("resolution", "fps"))
+        self.recommend_button.setText("已应用" if matched else "应用")
+        self.recommend_button.setEnabled(not matched)
+
     def apply_preset(self):
         preset = PRESETS.get(self.preset.currentData())
         if preset:
@@ -1103,6 +1157,10 @@ class SubmissionWindow(QMainWindow):
         self.model_hint.setText(selected)
         samples = analysis.get("samples", 0)
         tip = analysis.get("reason") or f"本机抽取 {samples} 帧，{analysis.get('votes', 0)} 帧判断一致。"
+        if "score" in analysis:
+            tip += f" 最高类别平均分 {analysis['score']:.1%}。"
+            if analysis.get("style") == "unknown":
+                tip += " 平均分低于 72% 或一致票不足 75%，使用保守方案。"
         self.model_hint.setToolTip(tip + " 手选模型优先。")
         self.model_hint.setVisible(bool(notes) or "auto" in (options["interpolation"], options["sr"]))
         source = self.audio_info if self.soundtrack else self.info
@@ -1140,6 +1198,7 @@ class SubmissionWindow(QMainWindow):
         self.stage.place_dock()
 
     def refresh_settings(self):
+        self.show_recommendation()
         self.dimensions.setVisible(self.resolution.currentData() == "custom")
         self.custom_fps.setVisible(self.fps.currentData() == "custom")
         mode = self.audio_mode.currentData()
@@ -1264,7 +1323,7 @@ class SubmissionWindow(QMainWindow):
             self.timing.setText(f"{percent}{seconds // 60:02d}:{seconds % 60:02d}")
 
     def set_input_enabled(self, enabled):
-        for field in (self.primary, self.next_video, self.parameters, self.preset, self.change_folder,
+        for field in (self.primary, self.next_video, self.parameters, self.preset, self.suggestion, self.change_folder,
                       self.timeline, self.shots, self.shot_mode, self.resolve_audio, self.reset, self.import_here):
             field.setEnabled(enabled)
         self.add_sound.setEnabled(enabled and self.audio_mode.currentData() != "none")
@@ -1298,6 +1357,7 @@ class SubmissionWindow(QMainWindow):
                 self.resources = probe.resources.pop_all()
                 self.video_path, self.prepared_video = probe.original, probe.video
                 self.info = probe.info
+                self.recommendation = recommend_picture(self.info)
                 if self.exported and not probe.audio:
                     self.soundtrack, self.audio_info = "", None
                 self.load_preview(probe.video)
