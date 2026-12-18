@@ -1,4 +1,4 @@
-# 弧光 Arcframe
+# <img src="assets/app.svg" alt="" width="40" height="40" align="middle"> 弧光 Arcframe
 
 弧光是一款 Windows 视频增强工具。导入视频，预览镜头，在同一窗口选择插帧、超分和音频参数，最高可导出 8K 120 帧 MP4。成片旁的质量报告记录实测帧率、切镜、杜比视界和音轨。
 
