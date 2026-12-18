@@ -229,6 +229,9 @@ class Pipeline:
             finally:
                 process.stdout.close()
 
+        report_frame = getattr(self, "render_progress", None) if "-progress" in cmd else None
+        if report_frame:
+            total = max(1, round(Fraction(str(self.info["duration"])) * self.rate))
         reader = threading.Thread(target=read, daemon=True)
         reader.start()
         try:
@@ -238,6 +241,12 @@ class Pipeline:
                 try:
                     line = lines.get(timeout=0.1)
                     if line:
+                        if report_frame and line.startswith("frame="):
+                            number = line[6:].strip()
+                            if number.isdecimal() and int(number) > 0:
+                                n = int(number)
+                                report_frame(n, total)
+                                self.progress(min(68, 5 + 63 * n / total))
                         tail.append(line)
                         self.log(line)
                 except queue.Empty:
@@ -1590,6 +1599,8 @@ class Pipeline:
             if not sr_report.get("applied") and not using_rife:
                 cmd = [find_tool("ffmpeg"), "-nostdin", "-v", "warning", "-y", "-i", self.cfg["video"],
                        "-map", f"0:{self.info['stream']['index']}", "-vf", self._native_filters(), *opts]
+                if self.cfg.get("desktop_export") and getattr(self, "render_progress", None):
+                    cmd[1:1] = ["-progress", "pipe:1", "-nostats"]
                 self._run(cmd, cwd=self.job_dir)
             expected = None
             if planned_picture and self.cfg.get("picture_plan", {}).get("method") == "motion_interpolation":

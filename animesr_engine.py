@@ -81,11 +81,11 @@ def _read(data, width, height):
     return np.ascontiguousarray(rgb.transpose(2, 0, 1)[None], np.float32) / 255
 
 
-def _step(session, window, previous, state, tile, boundary):
+def _step(session, window, previous, state, tile, boundary, buffers=None):
     """Store the unrounded floating-point output and hidden state across calls."""
     h, w = state.shape[-2:]
     th, tw = tile
-    feedback, hidden = np.empty_like(previous), np.empty_like(state)
+    feedback, hidden = buffers if buffers is not None else (np.empty_like(previous), np.empty_like(state))
     for oy, sy, ey in _tiles(h, th):
         for ox, sx, ex in _tiles(w, tw):
             boundary()
@@ -102,8 +102,25 @@ def _step(session, window, previous, state, tile, boundary):
     return feedback, hidden
 
 
-def upscale(job, tools, frames, work, cuts, stats, *, strength=100):
-    """Consume lossless RGB PNGs, yielding one 4× PNG for every input frame."""
+def _planes(feedback, height, width):
+    """Quantize in small strips, without modifying floating-point recurrent state."""
+    out = np.empty((3, height, width), dtype=np.uint8)
+    buf = np.empty((min(64, height), width), dtype=np.float32)
+    # FFmpeg's native gbrp plane order. Never round earlier in the network.
+    for plane, channel in zip(out, (1, 2, 0)):
+        for y in range(0, height, 64):
+            band = plane[y:y+64]
+            values = buf[:len(band)]
+            np.clip(feedback[0, channel, y:y+len(band), :width], 0, 1, out=values)
+            np.multiply(values, 255, out=values)
+            np.rint(values, out=band, casting="unsafe")
+    return memoryview(out).cast("B")
+
+
+def upscale(job, tools, frames, work, cuts, stats, *, strength=100, planar=False, raw_mix=False):
+    """Keep the PNG API for clients. Stream native GBR planes to the encoder at full strength."""
+    if planar and strength != 100:
+        raise ValueError("部分强度需要先按原片混合")
     path = _path(tools)
     if runtime() is None:
         raise InferenceUnavailable("无法加载 ONNX Runtime，请检查运行环境或重新解压便携包")
@@ -126,27 +143,37 @@ def upscale(job, tools, frames, work, cuts, stats, *, strength=100):
         raise InferenceUnavailable("没有可供 AnimeSR v2 超分的画面")
     previous = current
     i = 0
+    buffers = None
     while current is not None:
         job._boundary()
         following = next(stream, None)
         if i == 0 or i in cuts:
             previous = current
-            feedback = np.zeros((1, 3, 4*h, 4*w), np.float32)
-            state = np.zeros((1, 64, h, w), np.float32)
             if i:
+                feedback.fill(0)
+                state.fill(0)
                 stats["scene_resets"] += 1
+            else:
+                feedback = np.zeros((1, 3, 4*h, 4*w), np.float32)
+                state = np.zeros((1, 64, h, w), np.float32)
         # Do not leak the next shot through the forward-looking third channel.
         future = current if following is None or i + 1 in cuts else following
-        feedback, state = _step(session, (previous, current, future), feedback, state, tile, job._boundary)
+        next_state = _step(session, (previous, current, future), feedback, state, tile, job._boundary, buffers)
+        buffers = feedback, state
+        feedback, state = next_state
         job._boundary()
-        view = feedback[0, :, :height*4, :width*4].transpose(1, 2, 0)
-        rgb = np.ascontiguousarray(np.rint(np.clip(view, 0, 1) * 255), dtype=np.uint8)
         i += 1
         stats.update(applied=True, inferred_frames=i)
+        if planar:
+            yield _planes(feedback, height * 4, width * 4)
+            previous, current = current, following
+            continue
+        view = feedback[0, :, :height*4, :width*4].transpose(1, 2, 0)
+        rgb = np.ascontiguousarray(np.rint(np.clip(view, 0, 1) * 255), dtype=np.uint8)
         # Mix the matching source only at export, never into temporal feedback.
         original = None
         if strength < 100:
             unpadded = current[0, :, :height, :width].transpose(1, 2, 0)
             original = np.ascontiguousarray(np.rint(unpadded * 255), dtype=np.uint8)
-        yield _png(rgb, original=original, strength=strength)
+        yield _png(rgb, original=original, strength=strength, raw=raw_mix)
         previous, current = current, following

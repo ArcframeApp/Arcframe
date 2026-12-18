@@ -1,4 +1,4 @@
-"""RIFE 4.25 and 4.6 interpolation for the desktop's streaming PNG pipeline."""
+"""RIFE v4 interpolation for the desktop's streaming PNG pipeline."""
 from __future__ import annotations
 
 from fractions import Fraction
@@ -16,8 +16,9 @@ from video_sr import InferenceUnavailable, PNG, png_bytes, png_pixels, sha256_fi
 
 
 BINARY = "rife-ncnn-vulkan.exe"
-# The TNTwise 20250112 runner recognizes both v4 paths and chooses padding
-# from their exact folder names (64 for standard v4.25, 32 for v4.6).
+# The TNTwise 20250112 runner chooses padding from the exact directory name:
+# 64 for v4.25 and v4.26, 128 for v4.25 Lite, 32 for v4.6.
+TNT_MODELS = {"rife425": "rife-v4.25", "rife425_lite": "rife-v4.25-lite", "rife426": "rife-v4.26"}
 RUNTIME = {
     BINARY: (7242752, "ddee627a5342e6ac4456625921b8d5ff52c2b459102c1c220106623ae358725a"),
     "vcomp140.dll": (192104, "036b9b3f7ece8dfd48aeccd77113721c5305043aaa9c64d1e72812252727aa7c"),
@@ -26,6 +27,14 @@ WEIGHTS = {
     "rife425": {
         "flownet.bin": (11360684, "10de487a095e61cb2971c39e3b5e17005a70fba6201c77fb96e063f4423b583f"),
         "flownet.param": (31289, "6ba231fb00e4ae82b120f938d9b2df91db32fbf322bd110f29450efaf61848d6"),
+    },
+    "rife425_lite": {
+        "flownet.bin": (11276252, "350a15e464bea5ad378e06c0fb43996e90a0d35653d5a6ef6bc980d832538fb7"),
+        "flownet.param": (35830, "e55b76f197b89637dc824ce89e64878df419214d3cf6a10aea0283c61b93a908"),
+    },
+    "rife426": {
+        "flownet.bin": (11360684, "94d58e30b75d7c7609cfa6f3bdad524deddd14f5f75e85c36d2f827ef5c64731"),
+        "flownet.param": (67885, "79f16c28903f93f8308f0c4c947f8c7e0c17d99a57b85473e5f298dd578d137b"),
     },
     # nihui/rife-ncnn-vulkan 20221029 Windows files installed by setup.ps1.
     "rife46": {
@@ -40,8 +49,8 @@ def _directory(tools):
 
 
 def _weights(tools, model):
-    if model == "rife425":
-        return _directory(tools) / "rife-v4.25"
+    if model in TNT_MODELS:
+        return _directory(tools) / TNT_MODELS[model]
     if model == "rife46":
         return Path(tools) / "rife-v4.6"
     raise InferenceUnavailable(f"未知 RIFE 模型：{model}")
@@ -63,7 +72,7 @@ def available(tools, model="rife425"):
 
 
 def _installed(tools, model="rife425"):
-    label = _weights(tools, model).name.replace("rife-v", "RIFE ")
+    label = _weights(tools, model).name.replace("rife-v", "RIFE ").replace("-lite", " Lite")
     if not available(tools, model):
         raise InferenceUnavailable(f"未安装完整的 Windows {label}，请安装模型或改用运动补偿。")
     try:

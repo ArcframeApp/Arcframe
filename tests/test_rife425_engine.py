@@ -53,21 +53,44 @@ class Rife425Tests(unittest.TestCase):
             return list(rife.interpolate(self.job, self.folder, iter(frames), self.folder,
                                          set(cuts), self.stats))
 
-    def test_rife46_uses_own_weights_with_shared_runner_and_preserves_cut_holds(self):
+    def test_variants_use_specific_weights_with_shared_runner_and_preserve_cut_holds(self):
         self.job.info = {"duration": "0.125"}
-        with patch.object(rife, "_installed", return_value=self.folder), \
-                patch.object(self.job, "_run", side_effect=fake_cli) as run:
-            frames = list(rife.interpolate(self.job, self.folder, [b"0", b"1", b"2"],
-                                           self.folder, {10}, self.stats, model="rife46"))
-        self.assertEqual(frames[::5], [b"0", b"1", b"2"])
-        self.assertEqual(frames[5:], [b"1"] * 5 + [b"2"] * 5)
-        self.assertEqual(self.stats["model"], "rife-v4.6")
-        self.assertEqual(self.stats["weights_sha256"], rife.WEIGHTS["rife46"]["flownet.bin"][1])
-        self.assertEqual(self.stats["inferred_frames"], 4)
-        self.assertEqual(self.stats["pan_strength"], 0)  # No animation diagnosis.
-        command = run.call_args.args[0]
-        self.assertEqual(command[0], self.folder / rife.BINARY)
-        self.assertEqual(command[command.index("-m") + 1], self.folder.resolve() / "rife-v4.6")
+        layouts = {
+            "rife46": "rife-v4.6", "rife425": "rife425/rife-v4.25",
+            "rife425_lite": "rife425/rife-v4.25-lite", "rife426": "rife425/rife-v4.26",
+        }
+        self.assertEqual(set(layouts), set(rife.WEIGHTS))
+        for model, location in layouts.items():
+            root = self.folder / "rife425"
+            with self.subTest(model=model), patch.dict("os.environ", DOLBY_RIFE425_DIR=str(root)), \
+                    patch.object(rife, "_installed", return_value=root), \
+                    patch.object(self.job, "_run", side_effect=fake_cli) as run:
+                frames = list(rife.interpolate(self.job, self.folder, [b"0", b"1", b"2"],
+                                               self.folder, {10}, self.stats, model=model))
+                self.assertEqual(frames[::5], [b"0", b"1", b"2"])
+                self.assertEqual(frames[5:], [b"1"] * 5 + [b"2"] * 5)
+                self.assertEqual(self.stats["model"], Path(location).name)
+                self.assertEqual(self.stats["weights_sha256"], rife.WEIGHTS[model]["flownet.bin"][1])
+                self.assertEqual(self.stats["inferred_frames"], 4)
+                self.assertEqual(self.stats["pan_strength"], 0)  # No animation diagnosis.
+                command = run.call_args.args[0]
+                self.assertEqual(command[0], root / rife.BINARY)
+                self.assertEqual(command[command.index("-m") + 1], self.folder.resolve() / location)
+
+    def test_426_rejects_same_size_425_weights(self):
+        self.assertEqual(rife.WEIGHTS["rife425"]["flownet.bin"][0],
+                         rife.WEIGHTS["rife426"]["flownet.bin"][0])
+
+        def digest(path):
+            if path.name in rife.RUNTIME:
+                return rife.RUNTIME[path.name][1]
+            self.assertEqual(path.parent.name, "rife-v4.26")
+            return rife.WEIGHTS["rife425" if path.name == "flownet.bin" else "rife426"][path.name][1]
+
+        with patch.object(rife, "available", return_value=True), \
+                patch.object(rife, "sha256_file", side_effect=digest):
+            with self.assertRaisesRegex(InferenceUnavailable, "4.26 文件校验失败：flownet.bin"):
+                rife._installed(self.folder, "rife426")
 
     def test_rife46_verifies_only_requested_weights_and_rejects_wrong_hash(self):
         with patch.dict("os.environ", DOLBY_RIFE425_DIR=str(self.folder / "rife425")), \

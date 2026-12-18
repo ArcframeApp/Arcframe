@@ -22,7 +22,7 @@
 
 ## 可选的动画模型和 DirectML
 
-基础构建继续使用 ONNX Runtime CPU 1.23.2。只在提供 `--model-dir` 时才随包收录下面的权重和程序。把它指向包含 `models`、`rife425`、`rife-v4.6` 三个子目录的文件夹，构建器按 `ANIMATION_FILES` 中的 SHA-256 逐项核验。缺少任何一项或文件不匹配都会中止构建。
+基础构建继续使用 ONNX Runtime CPU 1.23.2。只在提供 `--model-dir` 时才随包收录下面的权重和程序。把它指向包含 `models`、`rife425`、`rife-v4.6`、`realcugan` 四个子目录的文件夹，构建器按 `ANIMATION_FILES` 中的 SHA-256 逐项核验。缺少任何一项或文件不匹配都会中止构建。
 
 | 功能 | 相对路径 | 上游来源和许可 |
 | --- | --- | --- |
@@ -30,8 +30,12 @@
 | AnimeSR v2 | `models/AnimeSR_v2.onnx` | [权重来源与 ONNX 导出方式](../third_party/animesr/README.md) |
 | RealESR AnimeVideo v3 | `models/realesr-animevideov3-x2`、`-x3`、`-x4` 各自对应的 `.bin` 和 `.param` | [第 4 步的 Windows 发行包](../REAL_ESRGAN_NOTICE.txt) |
 | Real-ESRGAN x4plus anime | `models/realesrgan-x4plus-anime.bin` 和同名 `.param` | [第 4 步的 Windows 发行包](../REAL_ESRGAN_NOTICE.txt) |
+| Real-CUGAN SE 2× | `realcugan/realcugan-ncnn-vulkan.exe`、同目录 `vcomp140.dll`，以及 `realcugan/models-se/` 下的 `up2x-no-denoise` 和 `up2x-conservative` 两组 `.bin`、`.param` | [Windows 20220728 发行包和许可](../third_party/realcugan/README.md) |
 | RIFE 4.6 | `rife-v4.6/flownet.bin` 和 `flownet.param`，与 4.25 共用推理程序 | [Windows 20221029 发行包](https://github.com/nihui/rife-ncnn-vulkan/releases/tag/20221029)（保留 CRLF） · [许可](../third_party/rife425/README.md) |
 | RIFE 4.25 | `rife425/rife-ncnn-vulkan.exe`、`rife425/vcomp140.dll`、`rife425/rife-v4.25/flownet.bin` 和 `flownet.param` | [程序和权重说明](../third_party/rife425/README.md) |
+| RIFE 4.25 Lite、4.26 | `rife425/rife-v4.25-lite/` 和 `rife425/rife-v4.26/` 下的 `flownet.bin` 与 `flownet.param`，共用 4.25 推理程序 | [原始模型与许可](../third_party/rife425/README.md) |
+
+Real-CUGAN 的两个 `.param` 文件保留 Windows 发行包中的 CRLF，RIFE 4.25、4.25 Lite 和 4.26 的 `.param` 文件保留上游 LF。不要把三个 NCNN 程序目录中的 `vcomp140.dll` 相互覆盖。
 
 `--directml-wheel` 是独立选项。它将 [ONNX Runtime DirectML 1.24.4](https://pypi.org/project/onnxruntime-directml/1.24.4/#files) 的 CPython 3.12 Windows x64 发行包校验后放进便携运行时，替代 CPU 专用包，同时保留 CPU 执行提供程序。构建机的 Python 环境不受影响。若要从已有 CPU 构建切换到 DirectML，请使用新的输出目录。
 

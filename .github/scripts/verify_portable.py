@@ -36,7 +36,8 @@ def main(bundle, source, result):
     # Check text after normalizing checkout line endings on Windows.
     for filename in ("cli.py", "consumer_app.py", "glass_ui.py", "consumer_picture.py", "pipeline.py",
                      "app_identity.py", "assets/app.svg", "preview_player.py", "edit_timeline.py",
-                     "studio_controls.py", "media_style.py", "video_sr.py", "rife425_engine.py", "animesr_engine.py"):
+                     "studio_controls.py", "media_style.py", "video_sr.py", "rife425_engine.py", "animesr_engine.py",
+                     "render_eta.py"):
         if (app / filename).read_text("utf-8") != (source / filename).read_text("utf-8"):
             raise ValueError(f"Packaged source differs from release tag: {filename}")
     verify_animation_models(bundle, source)

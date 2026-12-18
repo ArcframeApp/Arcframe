@@ -9,8 +9,11 @@ STYLE_SHA256 = "ea8f4497b0e3ee86f43b6a6fd38884e25f960979a1debb5c4e1ee6a22e80d111
 STYLE_LABELS = {"animation": "二维动画", "cg": "三维渲染", "live": "实拍 / 非绘画", "unknown": "混合或未识别"}
 SR_NAMES = {"animesr_v2": "AnimeSR v2", "realesrgan_x4plus": "Real-ESRGAN",
             "realesr_animevideo_v3": "AnimeVideo v3", "realesrgan_x4plus_anime": "ESRGAN Anime",
+            "realcugan_se": "Real-CUGAN SE", "realcugan_se_conservative": "CUGAN 保守",
             "anime4k_vulkan": "Anime4K", "native": "常规缩放"}
-INTERP_NAMES = {"rife425": "RIFE 4.25", "rife46": "RIFE 4.6", "mci": "FFmpeg MCI", "none": "无需插帧"}
+INTERP_NAMES = {"rife425": "RIFE 4.25", "rife46": "RIFE 4.6",
+                "rife425_lite": "RIFE 4.25 Lite", "rife426": "RIFE 4.26",
+                "mci": "FFmpeg MCI", "none": "无需插帧"}
 
 
 def consensus(predictions):
@@ -116,19 +119,22 @@ def classify_video(video, info, ffmpeg, cancel, model=None):
         return dict(unknown, reason=f"风格识别不可用（{type(exc).__name__}）")
 
 
-RIFE_MODELS = ("rife425", "rife46")
-ANIMATION_SR = ("animesr_v2", "realesr_animevideo_v3", "realesrgan_x4plus_anime")
+AUTO_RIFE = ("rife425", "rife46")
+RIFE_MODELS = (*AUTO_RIFE, "rife425_lite", "rife426")
+AUTO_ANIMATION_SR = ("animesr_v2", "realesr_animevideo_v3", "realesrgan_x4plus_anime")
+ANIMATION_SR = (*AUTO_ANIMATION_SR, "realcugan_se", "realcugan_se_conservative")
 DESKTOP_SR = ("realesrgan_x4plus", *ANIMATION_SR)
 
 
 def model_inventory(tools=None):
     from animesr_engine import available as has_animesr
     from rife425_engine import available as has_rife
-    from video_sr import available as has_ncnn
+    from video_sr import CUGAN, available as has_ncnn
     tools = Path(tools or Path(__file__).resolve().parent / "tools")
     return {"animesr_v2": has_animesr(tools),
             "realesr_animevideo_v3": all(has_ncnn(tools, "realesr_animevideo_v3", n) for n in (2, 3, 4)),
             "realesrgan_x4plus_anime": has_ncnn(tools, "realesrgan_x4plus_anime"),
+            **{model: has_ncnn(tools, model, 2) for model in CUGAN},
             **{model: has_rife(tools, model=model) for model in RIFE_MODELS}}
 
 
@@ -162,14 +168,14 @@ def select_models(plan, sr, interpolation, analysis, installed, *, performance="
     if can_upscale and sr in ANIMATION_SR:
         plan["sr_method"] = sr
     elif can_upscale and sr == "auto" and style == "animation":
-        order = ("realesr_animevideo_v3", "animesr_v2", "realesrgan_x4plus_anime") if fast else ANIMATION_SR
+        order = ("realesr_animevideo_v3", "animesr_v2", "realesrgan_x4plus_anime") if fast else AUTO_ANIMATION_SR
         plan["sr_method"] = prefer(order, "realesrgan_x4plus", SR_NAMES)
     interp = "none"
     if motion:
         if interpolation != "auto":
             interp = interpolation
         elif style in ("animation", "cg"):
-            interp = prefer(RIFE_MODELS[::-1] if fast else RIFE_MODELS, "mci", INTERP_NAMES)
+            interp = prefer(AUTO_RIFE[::-1] if fast else AUTO_RIFE, "mci", INTERP_NAMES)
         else:
             interp = "mci"
     pan = (interp in RIFE_MODELS and style == "animation"

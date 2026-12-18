@@ -29,6 +29,12 @@ DOVI_SHA = "8cd1262b4edac2df219448d3450ff8e810c775e8025cdbe5e031d8f5efd55db8"
 MODEL_SHA = "e255c76b227f16f7f392cc43677c38bd2c5aa129f042a2ba3eb03fb29e470c7a"
 DML_SHA = "f2ecb68b7b7b259d2ef3112ae760149f9b5a1e7c0fbb73d539da6250a648a614"
 ANIMATION_FILES = {
+    "realcugan/models-se/up2x-conservative.bin": "91c72c136e7ff8556323d4449c5ceeff22d9829bf8463a01137cadb8d59b84a0",
+    "realcugan/models-se/up2x-conservative.param": "91efac7489bf249f092faa3764e3a3d1d31ef290051e39f2afd2138c98ccce30",
+    "realcugan/models-se/up2x-no-denoise.bin": "7f135a712830b16678cb8247b9517308c5f3858fca9b10e1c3ad5ef6e261de0c",
+    "realcugan/models-se/up2x-no-denoise.param": "91efac7489bf249f092faa3764e3a3d1d31ef290051e39f2afd2138c98ccce30",
+    "realcugan/realcugan-ncnn-vulkan.exe": "af5a36b124c993c77d0e69e42f640cdc108060874ed060d34ceef66d52c77a9d",
+    "realcugan/vcomp140.dll": "54fe6b087528b33c2969143d811eb62f1bd49071d37de9db0745fc079764d698",
     "models/style.onnx": "ea8f4497b0e3ee86f43b6a6fd38884e25f960979a1debb5c4e1ee6a22e80d111",
     "models/AnimeSR_v2.onnx": "0dc81b8f748838d6627fef0e89ea145d6ade398b3b624af4acdc39434b2181e5",
     "models/realesr-animevideov3-x2.bin": "548a36f9c3f4ab8da56cd3b13badf23968bee207b396dad14d04b830e5f2ab2d",
@@ -39,6 +45,10 @@ ANIMATION_FILES = {
     "models/realesr-animevideov3-x4.param": "850a248e7c14c27e5bd8cf7265113a9441036a7db63963bb8aa5169d788a435e",
     "models/realesrgan-x4plus-anime.bin": "fe01c269cfd10cdef8e018ab66ebe750cf79c7af4d1f9c16c737e1295229bacc",
     "models/realesrgan-x4plus-anime.param": "2b8fb6e0ae4d2d85704ca08c119a2f5ea40add4f2ecd512eb7f4cd44b6127ed4",
+    "rife425/rife-v4.25-lite/flownet.bin": "350a15e464bea5ad378e06c0fb43996e90a0d35653d5a6ef6bc980d832538fb7",
+    "rife425/rife-v4.25-lite/flownet.param": "e55b76f197b89637dc824ce89e64878df419214d3cf6a10aea0283c61b93a908",
+    "rife425/rife-v4.26/flownet.bin": "94d58e30b75d7c7609cfa6f3bdad524deddd14f5f75e85c36d2f827ef5c64731",
+    "rife425/rife-v4.26/flownet.param": "79f16c28903f93f8308f0c4c947f8c7e0c17d99a57b85473e5f298dd578d137b",
     "rife-v4.6/flownet.bin": "f334ed2260149ce0188a6dcf049844e8b0cdd912e01cbcfb63553157d2508958",
     "rife-v4.6/flownet.param": "28df14d57a225725ee5386f52eba422488450d37c9f40800ed4f62e8ba846692",
     "rife425/rife-ncnn-vulkan.exe": "ddee627a5342e6ac4456625921b8d5ff52c2b459102c1c220106623ae358725a",
@@ -63,7 +73,9 @@ APP_FILES = (
     "hdr_remaster.py", "hires_audio.py", "atmos_cloud.py", "atmos_encoding.py", "flashsr_official.py",
     "ai_audio.py", "install_audio_model.py", "music_sr.py", "music_sr_backend.py", "dolby_opencl.py",
     "video_sr.py", "assets/app.svg", "docs/desktop/workstation.gif",
-    "preview_player.py", "edit_timeline.py", "studio_controls.py",
+    "preview_player.py", "edit_timeline.py", "studio_controls.py", "render_eta.py",
+    "third_party/realcugan/LICENSE.ncnn", "third_party/realcugan/LICENSE.realcugan",
+    "third_party/realcugan/README.md",
     "media_style.py", "rife425_engine.py", "animesr_engine.py", "third_party/style/NOTICE.md",
     "third_party/animesr/LICENSE", "third_party/animesr/README.md", "third_party/animesr/vsr_arch.py",
     "third_party/animesr/export_onnx.py", "third_party/rife425/LICENSE.ncnn",
@@ -244,6 +256,7 @@ def install_models(out, model_dir, sources):
         "RIFE": "https://github.com/TNTwise/rife-ncnn-vulkan/releases/tag/20250112",
         "RIFE 4.6": "https://github.com/nihui/rife-ncnn-vulkan/releases/tag/20221029",
         "Real-ESRGAN animation models": ESRGAN_RELEASE,
+        "Real-CUGAN SE": "https://github.com/nihui/realcugan-ncnn-vulkan/releases/tag/20220728",
     }
 
 

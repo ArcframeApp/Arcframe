@@ -110,6 +110,24 @@ class ModelSelectionTests(unittest.TestCase):
             with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
                 self.plan(**kwargs)
 
+    def test_additional_manual_models_are_independent_and_do_not_change_auto(self):
+        all_models = dict(self.installed, rife425_lite=True, rife426=True,
+                          realcugan_se=True, realcugan_se_conservative=True)
+        for sr in ("realcugan_se", "realcugan_se_conservative"):
+            for motion in ("rife425_lite", "rife426"):
+                plan = self.plan(installed=all_models, performance="quality", sr=sr, interpolation=motion)
+                self.assertEqual((plan["sr_method"], plan["interpolation"], plan["model_scale"]), (sr, motion, 2))
+                self.assertNotIn("minterpolate=", source_filter(self.source, plan, 120))
+                self.assertNotIn("fps=", source_filter(self.source, plan, 120))
+                with self.assertRaises(ValueError):
+                    self.plan(sr=sr)
+                with self.assertRaises(ValueError):
+                    self.plan(interpolation=motion)
+        default = self.plan(installed=all_models)
+        self.assertEqual((default["interpolation"], default["sr_method"]), ("rife425", "animesr_v2"))
+        fast = self.plan(installed=all_models, performance="speed")
+        self.assertEqual(fast["interpolation"], "rife425")
+
     def test_consensus_skips_mixed_or_missing_data(self):
         anime, cg, real = [0, 1, 0, 0, 0], [1, 0, 0, 0, 0], [0, 0, 0, 0, 1]
         self.assertEqual(consensus([anime] * 4 + [cg])["style"], "animation")
