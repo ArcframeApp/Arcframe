@@ -14,9 +14,9 @@ permissions: {}
 
 env:
   RELEASE_TAG: ${{ inputs.tag || github.event.release.tag_name }}
-  # Keep the stable public download URL. Local Arcframe builds use the second name.
-  ZIP_NAME: 8K-Dolby-Workstation-Windows-x64.zip
-  LOCAL_ZIP_NAME: Arcframe-Windows-x64.zip
+  ZIP_NAME: Arcframe-Windows-x64.zip
+  # Releases through v3.3.0 used the original filename.
+  LEGACY_ZIP_NAME: 8K-Dolby-Workstation-Windows-x64.zip
 
 jobs:
   fetch:
@@ -36,7 +36,7 @@ jobs:
           [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][a-zA-Z0-9.-]+)?$ ]]
           assets=$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
           if ! grep -Fxq "$ZIP_NAME" <<< "$assets"; then
-            ZIP_NAME="$LOCAL_ZIP_NAME"
+            ZIP_NAME="$LEGACY_ZIP_NAME"
           fi
           gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern "$ZIP_NAME" --pattern "$ZIP_NAME.sha256"
           digest=$(cut -d ' ' -f 1 < "$ZIP_NAME.sha256")

@@ -2,9 +2,9 @@
 
 Arcframe is a Windows desktop app for video upscaling, motion interpolation and Dolby Vision export up to 8K at 120 fps. Each MP4 comes with a report covering decoded frame rate, cuts, Dolby Vision metadata and audio.
 
-**[Download for Windows x64](https://github.com/a13718434469/8K-Dolby-Workstation/releases/latest/download/8K-Dolby-Workstation-Windows-x64.zip)** · [SHA-256](https://github.com/a13718434469/8K-Dolby-Workstation/releases/latest/download/8K-Dolby-Workstation-Windows-x64.zip.sha256) · [Release v3.3.0](https://github.com/a13718434469/8K-Dolby-Workstation/releases/tag/v3.3.0) · [中文](README.md)
+**[Download for Windows x64](https://github.com/a13718434469/Arcframe/releases/latest/download/Arcframe-Windows-x64.zip)** · [SHA-256](https://github.com/a13718434469/Arcframe/releases/latest/download/Arcframe-Windows-x64.zip.sha256) · [Release v4.0.0](https://github.com/a13718434469/Arcframe/releases/tag/v4.0.0) · [中文](README.md)
 
-The capture below shows the current Arcframe source build. Extract the entire Arcframe ZIP and launch **弧光.exe**. The download above points to the latest published release. [Version 3.3.0](https://github.com/a13718434469/8K-Dolby-Workstation/releases/download/v3.3.0/workstation-ui.mp4) uses the previous name and two-tab layout.
+Extract the entire `Arcframe-Windows-x64.zip` archive and open `弧光\弧光.exe`. The Windows package includes Python, FFmpeg and the video enhancement models. Update your graphics driver to use GPU acceleration.
 
 **Drop a video, review settings, then click 开始导出 (Start export).** Importing a file loads a preview. The default local export targets 8K at 120 fps with Dolby Vision 8.4 and Dolby Atmos. Atmos requires a verified E-AC-3 JOC track or a configured licensed encoder. Choose 复制原音轨 to retain ordinary source audio.
 
@@ -71,7 +71,7 @@ All presets target Dolby Vision 8.4. For audio that cannot be copied directly to
 
 The 2.5-second excerpt has 60 source frames and 300 output frames. The cut is at 1.000 seconds in both. The output contains Dolby Vision Profile 8.4 video and the original AAC soundtrack. The animated comparison displays the HLG base layer in SDR. Animation © 2008 Blender Foundation, CC BY 3.0. [Attribution](docs/comparison/NOTICE.md)
 
-[Original clip](https://github.com/a13718434469/8K-Dolby-Workstation/releases/download/v3.3.0/big-buck-bunny-source.mp4) · [8K120 MP4](https://github.com/a13718434469/8K-Dolby-Workstation/releases/download/v3.3.0/big-buck-bunny-8k120.mp4) · [Frame verification](docs/comparison/README.md) · [Motion ground truth and hardware measurements](https://github.com/a13718434469/8K-Dolby-Workstation/blob/v3.3.0/docs/comparison-lab/README.md)
+[Original clip](https://github.com/a13718434469/Arcframe/releases/download/v3.3.0/big-buck-bunny-source.mp4) · [8K120 MP4](https://github.com/a13718434469/Arcframe/releases/download/v3.3.0/big-buck-bunny-8k120.mp4) · [Frame verification](docs/comparison/README.md) · [Motion ground truth and hardware measurements](docs/comparison-lab/README.md)
 
 ## Preview your first clip
 

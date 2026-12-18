@@ -12,7 +12,7 @@
 .\.venv\Scripts\python.exe packaging\build_portable.py --output "..\dist\弧光" --cache "..\build-cache" --ffmpeg-bin "C:\ffmpeg\bin" --zip "..\dist\Arcframe-Windows-x64.zip"
 ```
 
-打包后会在 ZIP 旁生成同名 `.sha256` 校验文件。本地文件名为 `Arcframe-Windows-x64.zip`。为保持已有的 GitHub 直接下载链接有效，发布时可将上面命令中的 `--zip` 文件名改为 `8K-Dolby-Workstation-Windows-x64.zip`。两种名称都能通过便携包工作流验收，每次发布只需上传一份 ZIP 及其对应的校验文件。
+发布时上传 `Arcframe-Windows-x64.zip` 和构建器生成的 `Arcframe-Windows-x64.zip.sha256`。请保持文件名不变，方便中英文 README 的下载链接始终指向最新正式版。
 
 构建器默认从 `assets/app.svg` 生成多尺寸 Windows 图标。要覆盖启动程序图标，可用 `--icon` 指定 ICO 文件。复用运行环境（`--reuse-runtime`）前请确认已包含 PyQt5 的 QtMultimedia 和 QtNetwork 模块、对应的 DLL 和 Qt 的 `plugins/audio` 目录。旧版运行环境缺少这些组件时请在新目录完整构建。
 
