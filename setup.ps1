@@ -38,6 +38,8 @@ function Get-ToolDefinitions {
             Url = 'https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesrgan-ncnn-vulkan-20220424-windows.zip'
             Files = @('realesrgan-ncnn-vulkan.exe', 'models/realesrgan-x4plus.bin', 'models/realesrgan-x4plus.param',
                 'models/realesrgan-x4plus-anime.bin', 'models/realesrgan-x4plus-anime.param',
+                'models/realesr-animevideov3-x2.bin', 'models/realesr-animevideov3-x2.param',
+                'models/realesr-animevideov3-x3.bin', 'models/realesr-animevideov3-x3.param',
                 'models/realesr-animevideov3-x4.bin', 'models/realesr-animevideov3-x4.param')
         },
         @{

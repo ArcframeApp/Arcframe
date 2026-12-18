@@ -73,6 +73,43 @@ class ModelSelectionTests(unittest.TestCase):
             with self.subTest(**options), self.assertRaises(ValueError):
                 self.plan(**options)
 
+    def test_performance_changes_inference_and_encoder_without_changing_delivery(self):
+        full = dict(self.installed, rife46=True, realesr_animevideo_v3=True, realesrgan_x4plus_anime=True)
+        for mode, interp, sr, scale, preset, crf in (
+                ("speed", "rife46", "realesr_animevideo_v3", 2, "veryfast", 20),
+                ("balanced", "rife425", "animesr_v2", 4, "fast", 18),
+                ("quality", "rife425", "animesr_v2", 4, "medium", 16)):
+            job = make_desktop_job(self.source, "test.mp4", "output.mp4", installed=full,
+                                   style_analysis={"style": "animation"}, performance=mode,
+                                   strength=65, pan_strength=40)
+            plan = job["picture_plan"]
+            self.assertEqual((job["width"], job["height"], job["target_fps"]), (7680, 4320, "120"))
+            self.assertEqual((job["preset"], job["crf"]), (preset, crf))
+            self.assertEqual((plan["interpolation"], plan["sr_method"], plan["model_scale"]), (interp, sr, scale))
+            self.assertEqual((plan["sr_strength"], plan["pan_strength"]), (65, 40))
+            self.assertNotIn("minterpolate=", source_filter(self.source, plan, 120))
+        forced = self.plan(installed=full, sr="realesrgan_x4plus_anime", interpolation="rife425",
+                           performance="speed")
+        self.assertEqual((forced["sr_method"], forced["interpolation"]), ("realesrgan_x4plus_anime", "rife425"))
+        three = self.plan(installed=full, resolution="720p", sr="realesr_animevideo_v3")
+        self.assertEqual(three["model_scale"], 3)
+
+    def test_strength_off_bypasses_only_sr_and_unavailable_choices_are_explained(self):
+        p = self.plan(sr="realesrgan_x4plus_anime", strength=0, pan_strength=0)
+        self.assertEqual((p["sr_method"], p["sr_strength"], p["interpolation"]), ("native", 0, "rife425"))
+        self.assertTrue(p["pan_available"])
+        self.assertEqual(p["pan_strength"], 0)
+        self.assertFalse(self.plan(fps="48")["pan_available"])
+        self.assertFalse(self.plan("live", interpolation="rife425")["pan_available"])
+        p = self.plan(performance="speed")
+        self.assertEqual((p["interpolation"], p["sr_method"]), ("rife425", "animesr_v2"))
+        self.assertEqual(len(p["model_notes"]), 2)
+        for kwargs in (dict(sr="realesrgan_x4plus_anime"), dict(sr="realesr_animevideo_v3"),
+                       dict(interpolation="rife46"), dict(performance="ultra"), dict(strength=101),
+                       dict(strength=0.1), dict(strength=-1), dict(pan_strength=True)):
+            with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
+                self.plan(**kwargs)
+
     def test_consensus_skips_mixed_or_missing_data(self):
         anime, cg, real = [0, 1, 0, 0, 0], [1, 0, 0, 0, 0], [0, 0, 0, 0, 1]
         self.assertEqual(consensus([anime] * 4 + [cg])["style"], "animation")

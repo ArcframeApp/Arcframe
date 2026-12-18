@@ -98,6 +98,24 @@ class AnimeSRTests(unittest.TestCase):
             image = QImage.fromData(data, "PNG")
             self.assertEqual((image.width(), image.height()), (388, 204))
 
+    @unittest.skipUnless(importlib.util.find_spec("PyQt5"), "requires Qt PNG support")
+    def test_partial_strength_uses_matching_unpadded_frame_without_changing_feedback(self):
+        class WhiteSession(WindowSession):
+            def run(self, outputs, data):
+                if self.windows:
+                    np.testing.assert_array_equal(data["feedback"], 1)
+                out, state = super().run(outputs, data)
+                return np.ones_like(out), state
+
+        levels = (3, 63, 127)
+        frames = [sr._png(np.full((51, 97, 3), n, np.uint8)) for n in levels]
+        with (patch.object(sr, "available", return_value=True), patch.object(sr, "runtime", return_value=True),
+              patch.object(sr, "_session", return_value=WhiteSession())):
+            result = list(sr.upscale(job(), Path("."), iter(frames), None, set(), {}, strength=50))
+        self.assertEqual(len(result), len(levels))
+        for data, level in zip(result, levels):
+            np.testing.assert_allclose(sr.png_pixels(data, 388, 204), (255 + level) / 2, atol=1)
+
     @unittest.skipUnless(importlib.util.find_spec("PyQt5") and sr.available(Path(__file__).parents[1] / "tools"),
                          "requires installed AnimeSR v2 weights and Qt")
     def test_installed_model_cut_starts_an_independent_sequence(self):

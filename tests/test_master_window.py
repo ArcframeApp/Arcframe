@@ -80,6 +80,41 @@ class MasterWindowTests(unittest.TestCase):
                 window.close()
                 app.processEvents()
 
+    def test_adjustments_reach_the_job_and_reset_without_export(self):
+        import consumer_app as ui
+        from PyQt5.QtWidgets import QApplication
+        with patch.dict(os.environ, QT_QPA_PLATFORM="offscreen"):
+            app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as folder, patch.object(ui, "Pipeline") as pipeline:
+            w = ui.SubmissionWindow(folder)
+            try:
+                self.assertEqual(w.job_options(), ui.DEFAULTS)
+                w.performance_buttons["speed"].click()
+                w.strength.setValue(65)
+                w.pan_strength.setValue(30)
+                self.assertEqual(w.preset.currentData(), "custom")
+                self.assertEqual(w.strength_value.text(), "65%")
+                self.assertEqual(w.job_options(), dict(ui.DEFAULTS, performance="speed", strength=65, pan_strength=30))
+                for field, key in ((w.sr, "realesr_animevideo_v3"), (w.interpolation, "rife46")):
+                    field.setCurrentIndex(field.findData(key))
+                    self.assertEqual(field.currentData(), key)
+                w.performance_buttons["quality"].click()
+                self.assertEqual(w.job_options()["interpolation"], "rife46")
+                self.assertEqual(w.job_options()["sr"], "realesr_animevideo_v3")
+                w.reset.click()
+                self.assertEqual(w.job_options(), ui.DEFAULTS)
+                self.assertEqual(w.strength_value.text(), "100%")
+                self.assertTrue(w.performance_buttons["balanced"].isChecked())
+                pipeline.assert_not_called()
+            finally:
+                w.close()
+                app.processEvents()
+        result = ui.result_lines({"export": {"picture_plan": {"interpolation": "rife46"},
+                                             "video_interpolation": {"applied": True}, "elapsed_seconds": 6.2}})
+        self.assertIn("RIFE 4.6", result)
+        self.assertNotIn("4.25", result)
+        self.assertIn("6.2", result)
+
     def test_legacy_audio_report_distinguishes_verified_tracks_and_master_origins(self):
         from consumer_app import result_lines
 

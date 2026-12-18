@@ -53,6 +53,37 @@ class Rife425Tests(unittest.TestCase):
             return list(rife.interpolate(self.job, self.folder, iter(frames), self.folder,
                                          set(cuts), self.stats))
 
+    def test_rife46_uses_own_weights_with_shared_runner_and_preserves_cut_holds(self):
+        self.job.info = {"duration": "0.125"}
+        with patch.object(rife, "_installed", return_value=self.folder), \
+                patch.object(self.job, "_run", side_effect=fake_cli) as run:
+            frames = list(rife.interpolate(self.job, self.folder, [b"0", b"1", b"2"],
+                                           self.folder, {10}, self.stats, model="rife46"))
+        self.assertEqual(frames[::5], [b"0", b"1", b"2"])
+        self.assertEqual(frames[5:], [b"1"] * 5 + [b"2"] * 5)
+        self.assertEqual(self.stats["model"], "rife-v4.6")
+        self.assertEqual(self.stats["weights_sha256"], rife.WEIGHTS["rife46"]["flownet.bin"][1])
+        self.assertEqual(self.stats["inferred_frames"], 4)
+        self.assertEqual(self.stats["pan_strength"], 0)  # No animation diagnosis.
+        command = run.call_args.args[0]
+        self.assertEqual(command[0], self.folder / rife.BINARY)
+        self.assertEqual(command[command.index("-m") + 1], self.folder.resolve() / "rife-v4.6")
+
+    def test_rife46_verifies_only_requested_weights_and_rejects_wrong_hash(self):
+        with patch.dict("os.environ", DOLBY_RIFE425_DIR=str(self.folder / "rife425")), \
+                patch.object(rife, "available", return_value=True):
+            def digest(path):
+                if path.parent.name == "rife425":
+                    return rife.RUNTIME[path.name][1]
+                self.assertEqual(path.parent, self.folder / "rife-v4.6")
+                return rife.WEIGHTS["rife425"][path.name][1]
+
+            with patch.object(rife, "sha256_file", side_effect=digest):
+                with self.assertRaisesRegex(InferenceUnavailable, "4.6 文件校验失败"):
+                    rife._installed(self.folder, "rife46")
+            with self.assertRaisesRegex(InferenceUnavailable, "未知"):
+                rife._installed(self.folder, "rife_unknown")
+
     def test_one_extra_anchor_preserves_every_tick_across_batches_and_cuts(self):
         result = self.render(68, [30, 155, 160, 310])
         self.assertEqual(len(result), 340)
@@ -143,12 +174,29 @@ class Rife425Tests(unittest.TestCase):
         self.assertEqual(len(result), 15)
         self.assertEqual(result[::5], frames)
         self.assertEqual(result[5:], [frames[1]] * 5 + [frames[2]] * 5)
+        self.assertEqual(self.stats["pan_strength"], 100)
         self.assertEqual(self.stats["cadence_corrected_frames"], 4)
         rgb = np.stack([rife.png_pixels(image, *size) for image in result[:6]])
         np.testing.assert_array_equal(rgb[:, 0, 0, 0], [40, 42, 44, 46, 48, 50])
         # The low-amplitude ramp must not flip the entire background in one tick.
         background = rgb[:, :48, 12:96].mean(axis=(1, 2, 3))
         np.testing.assert_allclose(np.diff(background), .2, atol=.051)
+
+        # A partial correction adjusts only the predicted ticks. A disabled
+        # correction must bypass pixel inspection and preserve raw network output.
+        for strength, expected in ((50, [41.5, 43.5, 46.5, 48.5]), (0, [41, 43, 47, 49])):
+            self.job.cfg["picture_plan"]["pan_strength"] = strength
+            with patch.object(rife, "_installed", return_value=self.folder), \
+                    patch.object(rife, "_slow_pair", wraps=rife._slow_pair) as pair:
+                result = list(rife.interpolate(self.job, self.folder, frames, self.folder,
+                                               {10}, self.stats, model="rife46"))
+            self.assertEqual(pair.call_count, int(strength > 0))
+            self.assertEqual(result[::5], frames)
+            self.assertEqual(result[5:], [frames[1]] * 5 + [frames[2]] * 5)
+            self.assertEqual(self.stats["pan_strength"], strength)
+            self.assertEqual(self.stats["cadence_corrected_frames"], 4 if strength else 0)
+            levels = [rife.png_pixels(image, *size)[:48, :12].mean() for image in result[1:5]]
+            np.testing.assert_allclose(levels, expected)
 
     def test_reject_missing_or_corrupt_engine_without_substitution(self):
         with patch.dict("os.environ", DOLBY_RIFE425_DIR=str(self.folder)):

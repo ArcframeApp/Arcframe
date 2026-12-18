@@ -1,4 +1,6 @@
-Real-ESRGAN x4plus — official general-image model and Windows ncnn Vulkan inference executable
+Real-ESRGAN — official models and Windows ncnn Vulkan inference executable
+All builds include realesrgan-x4plus. The optional animation bundle adds
+realesrgan-x4plus-anime and realesr-animevideov3 at 2x, 3x and 4x.
 Release: https://github.com/xinntao/Real-ESRGAN/releases/tag/v0.2.5.0
 Upstream sources: https://github.com/xinntao/Real-ESRGAN and https://github.com/xinntao/Real-ESRGAN-ncnn-vulkan
 The published weights and executable are redistributed without modification. The application supplies decoded frames and handles alignment, color and delivery.

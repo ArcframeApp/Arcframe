@@ -102,7 +102,7 @@ def _step(session, window, previous, state, tile, boundary):
     return feedback, hidden
 
 
-def upscale(job, tools, frames, work, cuts, stats):
+def upscale(job, tools, frames, work, cuts, stats, *, strength=100):
     """Consume lossless RGB PNGs, yielding one 4× PNG for every input frame."""
     path = _path(tools)
     if runtime() is None:
@@ -143,5 +143,10 @@ def upscale(job, tools, frames, work, cuts, stats):
         rgb = np.ascontiguousarray(np.rint(np.clip(view, 0, 1) * 255), dtype=np.uint8)
         i += 1
         stats.update(applied=True, inferred_frames=i)
-        yield _png(rgb)
+        # Mix the matching source only at export, never into temporal feedback.
+        original = None
+        if strength < 100:
+            unpadded = current[0, :, :height, :width].transpose(1, 2, 0)
+            original = np.ascontiguousarray(np.rint(unpadded * 255), dtype=np.uint8)
+        yield _png(rgb, original=original, strength=strength)
         previous, current = current, following

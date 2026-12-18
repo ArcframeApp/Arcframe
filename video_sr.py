@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+from functools import lru_cache
+from math import ceil
 import hashlib
 import os
 from pathlib import Path
@@ -15,7 +17,20 @@ from consumer_picture import cadence_filter
 
 
 MODEL = "realesrgan-x4plus"
+NCNN_MODELS = {
+    "realesrgan_x4plus": MODEL,
+    "realesr_animevideo_v3": "realesr-animevideov3",
+    "realesrgan_x4plus_anime": "realesrgan-x4plus-anime",
+}
 WEIGHTS = {
+    "realesr-animevideov3-x2.bin": "548a36f9c3f4ab8da56cd3b13badf23968bee207b396dad14d04b830e5f2ab2d",
+    "realesr-animevideov3-x2.param": "b88ff4f00ebf019a7fdac17fdd45a7fd3665d37509efc5baf2e4da2e24420a04",
+    "realesr-animevideov3-x3.bin": "548a36f9c3f4ab8da56cd3b13badf23968bee207b396dad14d04b830e5f2ab2d",
+    "realesr-animevideov3-x3.param": "d1a5755008791d09b57e3425fc9dd0bd26b00fdf79c606210bc0e693f8230881",
+    "realesr-animevideov3-x4.bin": "548a36f9c3f4ab8da56cd3b13badf23968bee207b396dad14d04b830e5f2ab2d",
+    "realesr-animevideov3-x4.param": "850a248e7c14c27e5bd8cf7265113a9441036a7db63963bb8aa5169d788a435e",
+    "realesrgan-x4plus-anime.bin": "fe01c269cfd10cdef8e018ab66ebe750cf79c7af4d1f9c16c737e1295229bacc",
+    "realesrgan-x4plus-anime.param": "2b8fb6e0ae4d2d85704ca08c119a2f5ea40add4f2ecd512eb7f4cd44b6127ed4",
     "realesrgan-x4plus.bin": "713ee713b0353afaa27976f0563a64a5043bd70b9bd8936c2e26e25ebcdbcddf",
     "realesrgan-x4plus.param": "35330ececcea33b6c397a72548e788d5d53becee4734c50b7fada36e89f10a86",
 }
@@ -35,18 +50,63 @@ def sha256_file(path):
     return sha.hexdigest()
 
 
-def installed_engine(tools):
+def model_scale(plan, performance="balanced"):
+    """Select a native model scale before the final aspect-aware delivery resize."""
+    if performance not in ("speed", "balanced", "quality"):
+        raise ValueError("未知的性能选项")
+    sr = plan.get("sr_method")
+    if sr == "native":
+        return 1
+    if sr != "realesr_animevideo_v3" or performance == "quality":
+        return 4
+    if performance == "speed":
+        return 2
+    target = plan.get("active_size") or plan["output_size"]
+    ratio = max(out / src for out, src in zip(target, plan["source_size"]))
+    return min(4, max(2, ceil(ratio)))
+
+
+def _weights_name(sr, scale):
+    if sr == "realesr_animevideo_v3" and scale in (2, 3, 4):
+        return f"{NCNN_MODELS[sr]}-x{scale}"
+    if sr in NCNN_MODELS and scale == 4:
+        return NCNN_MODELS[sr]
+    raise InferenceUnavailable("不支持的 Real-ESRGAN 模型或倍率")
+
+
+@lru_cache(maxsize=32)
+def _cached_hash(path, mtime_ns, size):
+    return sha256_file(path)
+
+
+def available(tools, sr="realesrgan_x4plus", scale=4):
+    """Cache UI availability only. Recheck all hashes on the actual render."""
+    def digest(path):
+        stat = path.stat()
+        return _cached_hash(path, stat.st_mtime_ns, stat.st_size)
+
+    try:
+        installed_engine(tools, sr, scale, _digest=digest)
+        return True
+    except InferenceUnavailable:
+        return False
+
+
+def installed_engine(tools, sr="realesrgan_x4plus", scale=4, *, _digest=sha256_file):
+    tools = Path(tools)
+    stem = _weights_name(sr, scale)
     binary = tools / ("realesrgan-ncnn-vulkan.exe" if os.name == "nt" else "realesrgan-ncnn-vulkan")
     models = tools / "models"
     try:
         if not binary.is_file():
             raise InferenceUnavailable("未安装 Real-ESRGAN 推理程序")
-        if os.name == "nt" and sha256_file(binary) != WIN_ENGINE_HASH:
+        if os.name == "nt" and _digest(binary) != WIN_ENGINE_HASH:
             raise InferenceUnavailable("Real-ESRGAN 运行程序校验失败")
-        if any(sha256_file(models / name) != checksum for name, checksum in WEIGHTS.items()):
-            raise InferenceUnavailable("Real-ESRGAN 模型校验失败")
+        for name in (stem + ".bin", stem + ".param"):
+            if _digest(models / name) != WEIGHTS[name]:
+                raise InferenceUnavailable(f"{name} 模型校验失败")
     except OSError as exc:
-        raise InferenceUnavailable("Real-ESRGAN 模型文件缺失或无法读取") from exc
+        raise InferenceUnavailable(f"{stem} 模型文件缺失或无法读取") from exc
     return binary, models
 
 
@@ -64,7 +124,7 @@ def source_filter(info, plan, rate, *, lock_cuts=False):
     # odd-sized SDR inputs while preserving every luma sample and pixel.
     chroma = "format=yuv444p," if info["width"] % 2 or info["height"] % 2 else ""
     # RIFE needs the untouched source timeline, never FFmpeg's synthetic frames.
-    cadence = ("" if plan.get("interpolation") == "rife425" else
+    cadence = ("" if plan.get("interpolation") in ("rife425", "rife46") else
                cadence_filter(plan, rate, info["duration"], lock_cuts=lock_cuts))
     return ("setpts=PTS-STARTPTS," + cadence + chroma +
             f"zscale=pin={pri}:tin={trc}:min={matrix}:rin={rng}:p=bt709:t=iec61966-2-1:m=gbr:r=full:npl=100,"
@@ -83,14 +143,39 @@ def png_pixels(data, width, height):
     return np.frombuffer(buf, np.uint8).reshape(height, -1)[:, :width*3].reshape(height, width, 3)
 
 
-def png_bytes(rgb):
+def _mix(image, source, strength):
+    """Blend only the matching post-interpolation sRGB frame, before the HDR step."""
+    from PyQt5.QtGui import QImage, QPainter
+
+    if image.isNull() or source.isNull():
+        raise InferenceUnavailable("无法读取超分混合帧")
+    if image.format() == QImage.Format_Indexed8:
+        image = image.convertToFormat(QImage.Format_RGB32)
+    # Let Qt resample and composite directly into the result. No full-size
+    # float buffers, frame queue, or extra model inference for repeats.
+    painter = QPainter(image)
+    try:
+        painter.setRenderHint(QPainter.SmoothPixmapTransform)
+        painter.setOpacity((100 - strength) / 100)
+        painter.drawImage(image.rect(), source)
+    finally:
+        painter.end()
+    return image
+
+
+def png_bytes(rgb, *, original=None, strength=100):
     from PyQt5.QtCore import QBuffer, QIODevice
     from PyQt5.QtGui import QImage
 
-    height, width = rgb.shape[:2]
+    def image_of(pixels):
+        height, width = pixels.shape[:2]
+        return QImage(pixels.data, width, height, width * 3, QImage.Format_RGB888)
+
     buf = QBuffer()
     buf.open(QIODevice.WriteOnly)
-    image = QImage(rgb.data, width, height, width * 3, QImage.Format_RGB888)
+    image = image_of(rgb)
+    if original is not None:
+        image = _mix(image, image_of(original), strength)
     if not image.save(buf, "PNG", 95):
         raise InferenceUnavailable("无法编码推理输出帧")
     return bytes(buf.data())
@@ -138,7 +223,7 @@ def _check_sr_frame(path, size):
             return
     except OSError:
         pass
-    raise InferenceUnavailable("模型输出缺失或尺寸与 4 倍推理不符")
+    raise InferenceUnavailable("模型输出缺失或尺寸与所选倍率不符")
 
 
 def _failure(path, name):
@@ -189,12 +274,15 @@ def _codec(cmd, directory, name, job, reading):
                 pass
 
 
-def _real_frames(job, tools, frames, folder, stats):
+def _real_frames(job, tools, frames, folder, stats, *, sr, scale, strength, performance):
     """Bound the original Real-ESRGAN batch cache to about 512 MiB on disk."""
     from pipeline import PipelineError, PipelineCancelled
-    binary, models = installed_engine(tools)
+    binary, models = installed_engine(tools, sr, scale)
+    model = NCNN_MODELS[sr]
+    stem = _weights_name(sr, scale)
+    threads = "2:1:2" if performance == "speed" else "1:1:1"
     size = tuple(job.cfg["picture_plan"]["source_size"])
-    scaled = tuple(4 * dim for dim in size)
+    scaled = tuple(scale * dim for dim in size)
     worst_frame = 4 * (size[0] * size[1] + scaled[0] * scaled[1]) + 131072
     batch = min(16, max(1, (512 * 1024**2) // worst_frame))
     if shutil.disk_usage(job.job_dir).free < worst_frame * batch + 32 * 1024**2:
@@ -222,14 +310,21 @@ def _real_frames(job, tools, frames, folder, stats):
             break
         if files:
             try:
-                job._run([binary, "-i", inputs, "-o", outputs, "-m", models, "-n", MODEL,
-                          "-s", "4", "-t", "256", "-j", "1:1:1", "-f", "png"])
+                job._run([binary, "-i", inputs, "-o", outputs, "-m", models, "-n", model,
+                          "-s", str(scale), "-t", "256", "-j", threads, "-f", "png"])
             except PipelineCancelled:
                 raise
             except (OSError, PipelineError) as exc:
-                raise InferenceUnavailable("本机 Vulkan 引擎未能完成 4 倍模型推理") from exc
+                raise InferenceUnavailable(f"本机 Vulkan 引擎未能完成 {model} {scale} 倍推理") from exc
             for image in files.values():
                 _check_sr_frame(image, scaled)
+                if strength < 100:
+                    from PyQt5.QtGui import QImage
+                    job._boundary()
+                    mixed = _mix(QImage(str(image)), QImage(str(inputs / image.name)), strength)
+                    if not mixed.save(str(image), "PNG", 95):
+                        raise InferenceUnavailable("无法写入超分混合帧")
+                    del mixed
         for key in order:
             job._boundary()
             yield (last_image if key == last_key else files[key]).read_bytes()
@@ -239,18 +334,26 @@ def _real_frames(job, tools, frames, folder, stats):
         inferred += len(files)
         for path in (*inputs.glob("*.png"), *outputs.glob("*.png")):
             path.unlink()
-    stats.update(model=MODEL, inferred_frames=inferred, weights_sha256=WEIGHTS[MODEL + ".bin"])
+    stats.update(model=model, inferred_frames=inferred, threads=threads,
+                 weights_sha256=WEIGHTS[stem + ".bin"], param_sha256=WEIGHTS[stem + ".param"])
 
 
-def render(job, ffmpeg, tools, encoder_options):
+def render(job, ffmpeg, tools, encoder_options, *, strength=100, performance="balanced"):
     """One decoder, optional neural interpolation, optional SR, one HLG timeline."""
+    from media_style import INTERP_NAMES, SR_NAMES
+
+    if not isinstance(strength, int) or not 0 <= strength <= 100:
+        raise ValueError("超分强度必须为 0 到 100 的整数")
     plan = job.cfg["picture_plan"]
     size = tuple(plan["source_size"])
     cuts = getattr(job, "cut_ticks", set())
-    rife = plan.get("interpolation") == "rife425"
+    rife = plan.get("interpolation") in ("rife425", "rife46")
     sr = plan.get("sr_method", "realesrgan_x4plus")
-    use_sr = sr != "native"
-    scaled = tuple(4 * x for x in size) if use_sr else size
+    if sr == "anime4k_vulkan":  # CLI fallback after Anime4K profile failure
+        sr = "realesrgan_x4plus"
+    use_sr = sr != "native" and strength > 0
+    scale = model_scale(plan, performance) if use_sr else 1
+    scaled = tuple(scale * x for x in size)
     decoder = [ffmpeg, "-nostdin", "-v", "error", "-xerror", "-i", job.cfg["video"],
                "-map", f"0:{job.info['stream']['index']}", "-an", "-sn", "-dn", "-vf",
                source_filter(job.info, plan, job.rate, lock_cuts=bool(cuts)),
@@ -268,12 +371,13 @@ def render(job, ffmpeg, tools, encoder_options):
             frames = _frames(source, size)
             if rife:
                 from rife425_engine import interpolate
-                frames = interpolate(job, tools, frames, folder, cuts, motion_stats)
-            if sr == "animesr_v2":
+                frames = interpolate(job, tools, frames, folder, cuts, motion_stats, model=plan["interpolation"])
+            if use_sr and sr == "animesr_v2":
                 from animesr_engine import upscale
-                frames = upscale(job, tools, frames, folder, cuts, stats)
+                frames = upscale(job, tools, frames, folder, cuts, stats, strength=strength)
             elif use_sr:
-                frames = _real_frames(job, tools, frames, folder, stats)
+                frames = _real_frames(job, tools, frames, folder, stats, sr=sr, scale=scale,
+                                      strength=strength, performance=performance)
             try:
                 for image in frames:
                     job._boundary()
@@ -289,12 +393,15 @@ def render(job, ffmpeg, tools, encoder_options):
     if rife:
         job.manifest["video_interpolation"] = dict(motion_stats, applied=True, encoded_frames=processed)
     if not use_sr:
-        return {"applied": False, "encoded_frames": processed, "detail": "RIFE 4.25 插帧，未使用超分模型"}
-    name = "AnimeSR v2" if sr == "animesr_v2" else "Real-ESRGAN 通用模型"
-    stats.update(applied=True, model_scale=4, encoded_frames=processed, source_size=list(size),
+        motion = INTERP_NAMES[plan["interpolation"]] + " 插帧，" if rife else ""
+        return {"applied": False, "encoded_frames": processed, "strength": 0, "performance": performance,
+                "detail": motion + "未使用超分模型"}
+    name = SR_NAMES[sr]
+    stats.update(applied=True, model_scale=scale, encoded_frames=processed, source_size=list(size),
+                 strength=strength, performance=performance,
                  model_output_size=list(scaled), output_size=plan["output_size"],
                  model_input="full-range sRGB", cadence_before_inference=plan["method"],
                  reused_frames=processed - stats.get("inferred_frames", processed),
-                 detail=f"{name} 实际完成 4 倍超分至 {scaled[0]}×{scaled[1]}，"
+                 detail=f"{name} 实际完成 {scale} 倍超分至 {scaled[0]}×{scaled[1]}，强度 {strength}%，"
                         f"输出画布 {plan['output_size'][0]}×{plan['output_size'][1]}")
     return stats

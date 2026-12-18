@@ -620,6 +620,8 @@ class Pipeline:
                     self._boundary()
                     self.log(f"[杜比视界] {exc}，使用全分辨率参考分析")
             if result is None:
+                if self.cfg.get("desktop_export"):
+                    options["accelerate_sequence"] = True
                 result = analyze_video(*args, profile="8.4", **options)
             self.rpu_path = Path(result["rpu_path"])
             self.manifest["dolby_analysis"] = result["report"]
@@ -1339,6 +1341,9 @@ class Pipeline:
             if (self.cfg["bili_one_click"] or _planned_master(self.cfg)) and self.cfg.get("picture_plan"):
                 report["export"]["picture_plan"] = self.cfg["picture_plan"]
             if self.cfg.get("desktop_export"):
+                report["export"]["elapsed_seconds"] = round(self._prior_elapsed + time.monotonic() - self._started, 3)
+                if self.manifest.get("desktop_encoder"):
+                    report["export"]["encoder"] = self.manifest["desktop_encoder"]
                 report["export"]["audio_mode"] = self.cfg["audio_mode"]
                 if "audio_bitrate_kbps" in self.cfg:
                     report["export"]["audio_bitrate_kbps"] = self.cfg["audio_bitrate_kbps"]
@@ -1485,7 +1490,9 @@ class Pipeline:
         # Keep an odd-sized native image at full chroma resolution until the
         # planned resize produces even dimensions, including for 10/12-bit HDR.
         # RIFE alone feeds the original dimensions, including odd-sized RGB sources.
-        odd_native = (resize_delivery and (not sr_rgb or plan.get("sr_method") == "native")
+        # AnimeVideo v3 can also leave an odd side after native 3x inference.
+        odd_native = (resize_delivery and (not sr_rgb or plan.get("sr_method") == "native"
+                                           or plan.get("model_scale", 4) % 2)
                       and (visual_width % 2 or visual_height % 2))
         work_format = "yuv444p16le" if odd_native else "yuv420p10le"
         if odd_native and matrix != "gbr":
@@ -1543,7 +1550,10 @@ class Pipeline:
             planned_picture = self.cfg.get("bili_one_click") or _planned_master(self.cfg)
             method = self.cfg.get("picture_plan", {}).get("sr_method") if planned_picture else None
             plan = self.cfg.get("picture_plan", {})
-            using_rife = plan.get("interpolation") == "rife425"
+            from media_style import DESKTOP_SR, INTERP_NAMES, RIFE_MODELS, SR_NAMES
+            using_rife = plan.get("interpolation") in RIFE_MODELS
+            if self.cfg.get("desktop_export"):
+                self.manifest["desktop_encoder"] = dict(codec="libx265", preset=self.cfg["preset"], crf=self.cfg["crf"])
             if _planned_master(self.cfg) and (plan["method"] == "motion_interpolation" or method == "animesr_v2"):
                 from consumer_picture import prepare_cut_guard
                 self.stage("1/6 检测原片切镜时间", 1, 6)
@@ -1557,18 +1567,19 @@ class Pipeline:
                 except ProfileUnavailable as exc:
                     self._boundary()
                     self.log(f"[画面] {exc}，切换至 Real-ESRGAN")
-            if not sr_report.get("applied") and (using_rife or method in ("realesrgan_x4plus", "anime4k_vulkan", "animesr_v2")):
+            if not sr_report.get("applied") and (using_rife or method in (*DESKTOP_SR, "anime4k_vulkan")):
                 from video_sr import render, InferenceUnavailable
-                from media_style import SR_NAMES
-                stages = ["RIFE 4.25 插帧"] if using_rife else []
+                stages = [INTERP_NAMES[plan["interpolation"]] + " 插帧"] if using_rife else []
                 if method != "native":
                     stages.append(SR_NAMES.get(method, "Real-ESRGAN") + " 超分")
                 self.stage("1/6 " + "、".join(stages) + "与编码", 1, 6)
                 try:
-                    sr_report = render(self, find_tool("ffmpeg"), TOOLS_DIR, opts)
+                    sr_report = render(self, find_tool("ffmpeg"), TOOLS_DIR, opts,
+                                       strength=plan.get("sr_strength", 100) if method != "native" else 100,
+                                       performance=plan.get("performance", "balanced"))
                 except InferenceUnavailable as exc:
                     self._boundary()
-                    if using_rife or method == "animesr_v2":
+                    if using_rife or (method in DESKTOP_SR and method != "realesrgan_x4plus"):
                         raise PipelineError(f"{exc}。请检查模型或手动改用其他方式。") from exc
                     if plan.get("sr_preference") == "realesrgan_x4plus":
                         raise PipelineError(f"{exc}。请检查 Real-ESRGAN 环境，或将超分改为自动或关闭。") from exc

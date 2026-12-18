@@ -5,7 +5,7 @@ from PyQt5.QtCore import Qt, QProcess, QTimer, QSize, QRectF, pyqtSignal
 from PyQt5.QtGui import QColor, QFont, QIcon, QImage, QPainter, QPainterPath, QPen, QPixmap
 from PyQt5.QtSvg import QSvgRenderer
 from PyQt5.QtWidgets import (QAbstractItemView, QComboBox, QFrame, QHBoxLayout, QLabel,
-                             QListView, QListWidget, QPushButton,
+                             QListView, QListWidget, QPushButton, QSlider,
                              QStyledItemDelegate, QWidget)
 
 
@@ -98,6 +98,29 @@ def bar(name="panelBar", pad=16, gap=7):
     return widget, row
 
 
+class StrengthSlider(QSlider):
+    """A precise adjustment that doesn't capture scrolling in the inspector."""
+    def __init__(self, title, hint):
+        super().__init__(Qt.Horizontal)
+        self.setAccessibleName(title)
+        self.setToolTip(hint + " 双击恢复 100%。")
+        self.setRange(0, 100)
+        self.setValue(100)
+        self.setTracking(False)
+        self.setFocusPolicy(Qt.StrongFocus)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setMinimumHeight(22)
+
+    def wheelEvent(self, event):
+        event.ignore()
+
+    def mouseDoubleClickEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self.setValue(100)
+        else:
+            super().mouseDoubleClickEvent(event)
+
+
 class ExportChoice(QComboBox):
     def __init__(self):
         super().__init__()
@@ -127,7 +150,7 @@ class ExportChoice(QComboBox):
         if not self.isEnabled():
             p.setOpacity(.5)
         data, title = self.currentData(), self.currentText()
-        if data in ("mci", "rife425", "animesr_v2", "realesrgan_x4plus", "off"):
+        if self.objectName() == "model" and data != "auto":
             title = title.split("·")[0].strip()
         if data == "auto":
             title = title.replace("自动   ·   ", "自动 · ").replace("自动 · 按片源选择", "自动匹配")
@@ -319,7 +342,7 @@ STUDIO_STYLE = """
     QLabel#heading { font-size: 17px; font-weight: 600; }
     QLabel#muted, QLabel#caption { color: #b9b9bf; }
     QLabel#modelHint, QLabel#detail, QLabel#message { font-size: 12px; color: #bdbdc2; }
-    QLabel#readonly { padding-right: 24px; font: 13px "Segoe UI"; min-height: 25px; }
+    QLabel#readonly { color: #b9b9bf; font: 12px "Segoe UI"; }
     QLabel#recommendTitle { font-size: 13px; font-weight: 600; color: #ededf0; }
     QLabel#recommendReason { font-size: 12px; color: #b9b9bf; }
     QPushButton#apply { padding: 3px 9px; font-size: 12px; color: #f3f3f5;
@@ -355,6 +378,8 @@ STUDIO_STYLE = """
         border: 1px solid #515155; padding: 4px; color: #efeff0; outline: none; }
     QComboBox QAbstractItemView::item, QMenu::item { min-height: 22px; padding: 2px 8px; border-radius: 4px; }
     QComboBox QAbstractItemView::item:selected, QMenu::item:selected { background: #505055; color: white; }
+    QLabel#strengthValue { font: 12px "Consolas"; color: #f1f1f3; }
+    StrengthSlider::handle:horizontal:focus { background: #bcdcff; }
     QSlider::groove:horizontal { height: 4px; background: rgba(244,244,248,65); border-radius: 2px; }
     QSlider::sub-page:horizontal { background: #efeff0; border-radius: 2px; }
     QSlider::handle:horizontal { width: 12px; margin: -4px 0; border-radius: 6px; background: white; }

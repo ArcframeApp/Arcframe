@@ -478,8 +478,14 @@ def verify_rpu(dovi_tool, rpu_path, report, cancel_check=None):
                 "composer_sha256": fingerprint, "rpu_sha256": _sha256(rpu_path, cancel_check)}
 
 
+def _use_opencl(width, height, frames, accelerate_sequence):
+    # The driver and FP64 self-test are paid once for the whole sequence.
+    pixels = width * height * (frames if accelerate_sequence else 1)
+    return pixels >= 3840 * 2160 and os.environ.get("DOLBY_FORCE_CPU_ANALYSIS") != "1"
+
+
 def analyze_video(ffmpeg, video, workdir, expected_frames, *, dovi_tool, profile="8.4", ffprobe=None,
-                  cancel_check=None, progress=None):
+                  cancel_check=None, progress=None, accelerate_sequence=False):
     """Return config_path, rpu_path, report_path and JSON-serializable report.
 
     cancel_check() may return True or raise a caller exception; either terminates
@@ -516,7 +522,7 @@ def analyze_video(ffmpeg, video, workdir, expected_frames, *, dovi_tool, profile
         composer = Profile84Composer(template)
         meter = None
         gpu_frames = 0
-        if width * height >= 3840 * 2160 and os.environ.get("DOLBY_FORCE_CPU_ANALYSIS") != "1":
+        if _use_opencl(width, height, expected_frames, accelerate_sequence):
             # Driver availability and FP64 numerical agreement are checked per job.
             try:
                 from dolby_opencl import verified_meter

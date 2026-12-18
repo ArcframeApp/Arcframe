@@ -1,9 +1,14 @@
+import importlib.util
 import json
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
+
+import video_sr as sr
 
 from consumer_picture import make_job, make_master_job, plan_picture
 from pipeline import Pipeline, TOOLS_DIR, find_tool
@@ -12,6 +17,79 @@ from video_sr import installed_engine, InferenceUnavailable
 
 
 class SuperResolutionTests(unittest.TestCase):
+    def test_native_scale_matches_active_content_and_selected_profile(self):
+        plan = dict(sr_method="realesr_animevideo_v3", source_size=[960, 402],
+                    active_size=[1920, 804], output_size=[1920, 1080])
+        self.assertEqual(sr.model_scale(plan), 2)
+        self.assertEqual(sr.model_scale(dict(plan, active_size=[2560, 1072])), 3)
+        self.assertEqual(sr.model_scale(dict(plan, active_size=[7680, 3216])), 4)
+        self.assertEqual(sr.model_scale(plan, "quality"), 4)
+        self.assertEqual(sr.model_scale(dict(plan, active_size=[7680, 3216]), "speed"), 2)
+        for method in ("realesrgan_x4plus", "realesrgan_x4plus_anime", "animesr_v2"):
+            self.assertEqual(sr.model_scale(dict(plan, sr_method=method), "speed"), 4)
+        self.assertEqual(sr.model_scale(dict(plan, sr_method="native")), 1)
+        with self.assertRaises(ValueError):
+            sr.model_scale(plan, "unsupported")
+
+    def test_only_the_selected_model_and_scale_are_required(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            binary = root / ("realesrgan-ncnn-vulkan.exe" if sr.os.name == "nt" else "realesrgan-ncnn-vulkan")
+            binary.write_bytes(b"engine")
+            models = root / "models"
+            models.mkdir()
+            stem = "realesr-animevideov3-x3"
+            hashes = {}
+            for ext in (".bin", ".param"):
+                path = models / (stem + ext)
+                path.write_bytes(ext.encode())
+                hashes[path.name] = sr.sha256_file(path)
+            with (patch.object(sr, "WIN_ENGINE_HASH", sr.sha256_file(binary)),
+                  patch.dict(sr.WEIGHTS, hashes)):
+                self.assertTrue(sr.available(root, "realesr_animevideo_v3", 3))
+                self.assertFalse(sr.available(root, "realesr_animevideo_v3", 4))
+                self.assertFalse(sr.available(root, "realesrgan_x4plus_anime", 3))
+                (models / (stem + ".param")).write_bytes(b"corrupt")
+                self.assertFalse(sr.available(root, "realesr_animevideo_v3", 3))
+                with self.assertRaises(InferenceUnavailable):
+                    installed_engine(root, "realesr_animevideo_v3", 3)
+
+    @unittest.skipUnless(importlib.util.find_spec("PyQt5"), "requires Qt PNG support")
+    def test_ncnn_batch_mixes_each_unique_source_once_and_reuses_repeats(self):
+        import numpy as np
+
+        def solid(value, scale):
+            return sr.png_bytes(np.full((7 * scale, 9 * scale, 3), value, np.uint8))
+
+        def run(args):
+            self.assertEqual(args[args.index("-n") + 1], "realesr-animevideov3")
+            self.assertEqual(args[args.index("-s") + 1], "2")
+            self.assertEqual(args[args.index("-j") + 1], "2:1:2")
+            for path in args[args.index("-i") + 1].glob("*.png"):
+                (args[args.index("-o") + 1] / path.name).write_bytes(solid(200, 2))
+
+        # Cross the sixteen-frame batch boundary with a repeated drawing.
+        inputs = [solid(v, 1) for v in [0] * 15 + [80, 80, 0]]
+        with (tempfile.TemporaryDirectory() as tmp,
+              patch.object(sr, "installed_engine", return_value=("ncnn", "models"))):
+            root, stats = Path(tmp), {}
+            job = SimpleNamespace(cfg={"picture_plan": {"source_size": [9, 7]}}, job_dir=root,
+                                  _run=run, _boundary=lambda: None)
+            frames = list(sr._real_frames(job, root, iter(inputs), root, stats,
+                                          sr="realesr_animevideo_v3", scale=2, strength=25,
+                                          performance="speed"))
+        self.assertEqual(stats["inferred_frames"], 3)
+        self.assertEqual(len(frames), len(inputs))
+        for i, data in enumerate(frames):
+            expected = 110 if i in (15, 16) else 50
+            np.testing.assert_allclose(sr.png_pixels(data, 18, 14), expected, atol=1)
+
+    def test_rife46_preserves_the_unmodified_source_cadence(self):
+        info = dict(width=32, height=16, stream={})
+        filters = sr.source_filter(info, {"interpolation": "rife46"}, 120)
+        self.assertNotIn("fps=", filters)
+
+
     @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "requires FFmpeg")
     def test_native_master_fallback_preserves_odd_image_through_hdr_resize(self):
         from fractions import Fraction
