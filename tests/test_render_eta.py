@@ -115,15 +115,20 @@ class RenderEstimateTests(unittest.TestCase):
                     json.dumps({"export": {"decode_verified": True}}), encoding="utf8")
 
                 def run():
+                    clock.monotonic.return_value = 101.0
                     pipeline.return_value.render_progress(120, 120)
                     pipeline.call_args.kwargs["stage"]("4/6 分析", 4, 6)
                     return result
 
                 pipeline.return_value.run.side_effect = run
-                w.start_export()
-                estimate = w.live_estimate
-                self.assertTrue(w.worker.wait(5000))
-                app.processEvents()
+                # A mock export can finish within one Windows clock tick. Give it a real interval.
+                with patch.object(ui, "time") as clock:
+                    clock.monotonic.return_value = 100.0
+                    w.start_export()
+                    estimate = w.live_estimate
+                    self.assertTrue(w.worker.wait(5000))
+                    clock.monotonic.return_value = 102.0
+                    app.processEvents()
                 self.assertEqual((estimate.phase, estimate.completed), (1, 120))
                 self.assertIsNone(w.live_estimate)
                 self.assertTrue(w.timing.isHidden())
