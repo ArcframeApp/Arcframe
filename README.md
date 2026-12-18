@@ -102,6 +102,7 @@
 - Real-CUGAN SE 使用 2 倍推理，AnimeVideo v3 使用 2 至 4 倍，其余超分模型使用 4 倍，最后按所选画幅适配尺寸。高于 1080p 的输入和 HDR 等高精度画面沿用高精度缩放。低帧率 HDR 暂不支持运动插帧。
 - 24 fps → 120 fps 生成四张中间帧。23.976 fps 片源选择 119.88 fps 可使用整倍数批处理。遇到检测出的切镜，保留原有剪辑时刻并重置 AnimeSR 时序状态。
 - AnimeSR v2 在 100% 强度时直接传递无损 GBR 像素平面，部分强度的混合结果使用 RGB24 直接送入编码器。两种方式均省去中间 PNG 的二次压缩，保留原有模型、浮点时序状态和编码参数。
+- DirectML 在输入画面最多拆成 4 块时，尝试将 AnimeSR 的浮点反馈和隐藏状态保留在显存中。首帧与原路径逐值核对，校验失败会自动回退。超过 4 块时，CPU 在显卡推理期间拼接上一块并准备下一块。是否启用取决于片源尺寸和运行环境，导出到 8K 也适用。详见 [AnimeSR 推理说明](third_party/animesr/README.md)。
 - 质检报告的 `export.picture_plan` 记录风格判断和所选方案，`export.video_interpolation` 记录实际 RIFE 推理，`export.video_super_resolution` 记录超分模型、权重指纹、强度和帧数。`export.elapsed_seconds` 为质检完成时的累计用时，重新编码时 `export.encoder` 记录实际编码参数。
 
 ## 原片和 8K120 成片

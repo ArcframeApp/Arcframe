@@ -28,6 +28,10 @@ DOVI_LICENSE = "https://raw.githubusercontent.com/quietvoid/dovi_tool/2.3.4/LICE
 DOVI_SHA = "8cd1262b4edac2df219448d3450ff8e810c775e8025cdbe5e031d8f5efd55db8"
 MODEL_SHA = "e255c76b227f16f7f392cc43677c38bd2c5aa129f042a2ba3eb03fb29e470c7a"
 DML_SHA = "f2ecb68b7b7b259d2ef3112ae760149f9b5a1e7c0fbb73d539da6250a648a614"
+ONNX_SCHEMA = {
+    "third_party/onnx/onnx_ml_pb2.py": "eec80d60778be4d49524475b95fb05e5d1f917d67d815785a075dceeb29c1f53",
+    "third_party/onnx/LICENSE": "3ddf9be5c28fe27dad143a5dc76eea25222ad1dd68934a047064e56ed2fa40c5",
+}
 ANIMATION_FILES = {
     "realcugan/models-se/up2x-conservative.bin": "91c72c136e7ff8556323d4449c5ceeff22d9829bf8463a01137cadb8d59b84a0",
     "realcugan/models-se/up2x-conservative.param": "91efac7489bf249f092faa3764e3a3d1d31ef290051e39f2afd2138c98ccce30",
@@ -74,6 +78,7 @@ APP_FILES = (
     "ai_audio.py", "install_audio_model.py", "music_sr.py", "music_sr_backend.py", "dolby_opencl.py",
     "video_sr.py", "assets/app.svg", "docs/desktop/workstation.gif",
     "preview_player.py", "edit_timeline.py", "studio_controls.py", "render_eta.py",
+    "animesr_device.py", "third_party/onnx/onnx_ml_pb2.py", "third_party/onnx/LICENSE", "third_party/onnx/README.md",
     "third_party/realcugan/LICENSE.ncnn", "third_party/realcugan/LICENSE.realcugan",
     "third_party/realcugan/README.md",
     "media_style.py", "rife425_engine.py", "animesr_engine.py", "third_party/style/NOTICE.md",
@@ -297,6 +302,9 @@ def windows_icon(path):
 
 def install_app(out, icon, extra, model_dir=None):
     app = out / "app"
+    for name, digest in ONNX_SCHEMA.items():
+        if sha(ROOT / name) != digest:
+            raise RuntimeError(f"Unexpected ONNX 1.16.0 schema or license: {name}")
     for name in APP_FILES:
         copy(ROOT / name, app / name)
     for name in extra:
@@ -319,6 +327,7 @@ def install_app(out, icon, extra, model_dir=None):
     sources_file = out / "licenses" / "sources.json"
     sources = json.loads(sources_file.read_text(encoding="utf-8"))
     sources["Real-ESRGAN"] = {"release": ESRGAN_RELEASE, "model": "realesrgan-x4plus", "files": images}
+    sources["ONNX schema"] = {"source": "https://pypi.org/project/onnx/1.16.0/#files", "files": ONNX_SCHEMA}
     install_models(out, model_dir, sources)
     shaders = {"Anime4K_Upscale_CNN_x2_M.glsl": "716e02098a68f0d648761f2b96b4dd139e1cb09b174bb369fca3aa34328fff7e",
                "Anime4K_Upscale_CNN_x2_S.glsl": "4c53ec2e287908f7ee7bcb266b0170421626d663576468b7d7dafc62962649a4"}

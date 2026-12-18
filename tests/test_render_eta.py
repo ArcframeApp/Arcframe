@@ -28,6 +28,14 @@ class RenderEstimateTests(unittest.TestCase):
         self.settings = MemorySettings()
         self.eta = RenderEstimate(self.cfg, 1, self.settings)
 
+    def test_forcing_animesr_reference_separates_only_its_history(self):
+        def key(flag):
+            with patch.dict(os.environ, DOLBY_ANIMESR_REFERENCE=flag):
+                return profile(self.cfg, 1)[0]
+        self.assertNotEqual(key("0"), key("1"))
+        self.cfg["picture_plan"]["sr_method"] = "off"
+        self.assertEqual(key("0"), key("1"))
+
     def test_live_rate_and_transitions_do_not_project_weighted_percent(self):
         self.assertIn("首次", self.eta.preview())
         self.eta.frame(1, 120, 5)

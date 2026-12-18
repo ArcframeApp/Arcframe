@@ -37,17 +37,23 @@ def main(bundle, source, result):
     for filename in ("cli.py", "consumer_app.py", "glass_ui.py", "consumer_picture.py", "pipeline.py",
                      "app_identity.py", "assets/app.svg", "preview_player.py", "edit_timeline.py",
                      "studio_controls.py", "media_style.py", "video_sr.py", "rife425_engine.py", "animesr_engine.py",
-                     "render_eta.py"):
+                     "render_eta.py", "animesr_device.py", "third_party/onnx/README.md"):
         if (app / filename).read_text("utf-8") != (source / filename).read_text("utf-8"):
             raise ValueError(f"Packaged source differs from release tag: {filename}")
     verify_animation_models(bundle, source)
+    for filename, digest in runpy.run_path(str(source / "packaging/build_portable.py"))["ONNX_SCHEMA"].items():
+        if hashlib.sha256((app / filename).read_bytes()).hexdigest() != digest:
+            raise ValueError(f"Unexpected ONNX schema or license: {filename}")
     # Exercise the isolated Qt bindings even on Windows CI hosts without an audio endpoint.
     audio = bundle / "runtime/site-packages/PyQt5/Qt5/plugins/audio"
     for plugin in ("qtaudio_windows.dll", "qtaudio_wasapi.dll"):
         if not (audio / plugin).is_file():
             raise ValueError(f"Missing audio plugin: {plugin}")
     subprocess.run([bundle / "runtime" / "python.exe", "-B", "-c",
-                    "from PyQt5.QtMultimedia import QAudioOutput"], cwd=result, check=True, timeout=60)
+                    "from PyQt5.QtMultimedia import QAudioOutput; "
+                    "from third_party.onnx.onnx_ml_pb2 import ModelProto; "
+                    "ModelProto.FromString(ModelProto().SerializeToString())"],
+                   cwd=result, check=True, timeout=60)
 
     # Ordinary double-click entry, including native Qt platform and embedded Python.
     launcher = bundle / "弧光.exe"

@@ -20,6 +20,8 @@
 
 1080p24 双级超分使用仓库随附的 Anime4K M/S 着色器。构建器校验资源并附上许可。用于该路线的 FFmpeg 还需提供 Vulkan libplacebo、HEVC NVENC、CUDA 解码和 scale_cuda。远端工作站可解压同一个包，见 [配对与验证](../remote_worker/README.md)。
 
+AnimeSR 读取计算图时使用运行环境已有的 `protobuf` 和仓库内的 [ONNX 1.16.0 协议定义](../third_party/onnx/README.md)。构建器会核对协议文件与许可证的 SHA-256。请保留两份文件的原始换行符，无需安装完整的 `onnx` 包。
+
 ## 可选的动画模型和 DirectML
 
 基础构建继续使用 ONNX Runtime CPU 1.23.2。只在提供 `--model-dir` 时才随包收录下面的权重和程序。把它指向包含 `models`、`rife425`、`rife-v4.6`、`realcugan` 四个子目录的文件夹，构建器按 `ANIMATION_FILES` 中的 SHA-256 逐项核验。缺少任何一项或文件不匹配都会中止构建。

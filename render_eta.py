@@ -3,6 +3,7 @@ from fractions import Fraction
 import hashlib
 import json
 import math
+import os
 from statistics import median
 
 
@@ -22,6 +23,9 @@ def profile(cfg, duration):
     fields.extend(plan.get(key) for key in ("source_size", "active_size", "output_size", "source_fps",
                                            "output_fps", "method", "interpolation", "sr_method",
                                            "model_scale", "performance"))
+    if plan.get("sr_method") == "animesr_v2":
+        # Keep earlier host timings and the forced-reference mode separate.
+        fields.append(("animesr_v2.1", os.environ.get("DOLBY_ANIMESR_REFERENCE") == "1"))
     # All intermediate strengths have the same extra resize/blend cost.
     fields.extend((0 < plan.get("sr_strength", 0) < 100, bool(plan.get("pan_strength"))))
     key = hashlib.sha256(json.dumps(fields).encode()).hexdigest()
