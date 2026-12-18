@@ -31,6 +31,16 @@ DML_SHA = "f2ecb68b7b7b259d2ef3112ae760149f9b5a1e7c0fbb73d539da6250a648a614"
 ANIMATION_FILES = {
     "models/style.onnx": "ea8f4497b0e3ee86f43b6a6fd38884e25f960979a1debb5c4e1ee6a22e80d111",
     "models/AnimeSR_v2.onnx": "0dc81b8f748838d6627fef0e89ea145d6ade398b3b624af4acdc39434b2181e5",
+    "models/realesr-animevideov3-x2.bin": "548a36f9c3f4ab8da56cd3b13badf23968bee207b396dad14d04b830e5f2ab2d",
+    "models/realesr-animevideov3-x2.param": "b88ff4f00ebf019a7fdac17fdd45a7fd3665d37509efc5baf2e4da2e24420a04",
+    "models/realesr-animevideov3-x3.bin": "548a36f9c3f4ab8da56cd3b13badf23968bee207b396dad14d04b830e5f2ab2d",
+    "models/realesr-animevideov3-x3.param": "d1a5755008791d09b57e3425fc9dd0bd26b00fdf79c606210bc0e693f8230881",
+    "models/realesr-animevideov3-x4.bin": "548a36f9c3f4ab8da56cd3b13badf23968bee207b396dad14d04b830e5f2ab2d",
+    "models/realesr-animevideov3-x4.param": "850a248e7c14c27e5bd8cf7265113a9441036a7db63963bb8aa5169d788a435e",
+    "models/realesrgan-x4plus-anime.bin": "fe01c269cfd10cdef8e018ab66ebe750cf79c7af4d1f9c16c737e1295229bacc",
+    "models/realesrgan-x4plus-anime.param": "2b8fb6e0ae4d2d85704ca08c119a2f5ea40add4f2ecd512eb7f4cd44b6127ed4",
+    "rife-v4.6/flownet.bin": "f334ed2260149ce0188a6dcf049844e8b0cdd912e01cbcfb63553157d2508958",
+    "rife-v4.6/flownet.param": "28df14d57a225725ee5386f52eba422488450d37c9f40800ed4f62e8ba846692",
     "rife425/rife-ncnn-vulkan.exe": "ddee627a5342e6ac4456625921b8d5ff52c2b459102c1c220106623ae358725a",
     "rife425/vcomp140.dll": "036b9b3f7ece8dfd48aeccd77113721c5305043aaa9c64d1e72812252727aa7c",
     "rife425/rife-v4.25/flownet.bin": "10de487a095e61cb2971c39e3b5e17005a70fba6201c77fb96e063f4423b583f",
@@ -232,6 +242,8 @@ def install_models(out, model_dir, sources):
         "style": "https://huggingface.co/deepghs/anime_classification/tree/5ee62e06f5f4cd68a1c2f3bc5dc9805e827d37df/mobilenetv3_v1.5_dist",
         "AnimeSR": "https://huggingface.co/kadirnar/AnimeSR_v2/blob/main/AnimeSR_v2.pth",
         "RIFE": "https://github.com/TNTwise/rife-ncnn-vulkan/releases/tag/20250112",
+        "RIFE 4.6": "https://github.com/nihui/rife-ncnn-vulkan/releases/tag/20221029",
+        "Real-ESRGAN animation models": ESRGAN_RELEASE,
     }
 
 
@@ -316,7 +328,7 @@ def install_app(out, icon, extra, model_dir=None):
         f"弧光 Arcframe\n\n完整解压后双击“{NAME}.exe”。选择或拖入视频，再在右侧选择导出预设。\n"
         "默认预设为 8K 120 帧双杜比。全景声需要已有 Atmos（JOC）音轨或已配置的编码器。"
         "要保留原声，可选择 8K 120 帧原声预设。\n"
-        "调整分辨率、帧率、插帧、超分或音频后会切换为自定义。核对保存位置后点击“开始导出”。\n"
+        "可分别调整分辨率、帧率、插帧、超分、性能、超分强度和音频。核对保存位置后点击“开始导出”。\n"
         "桌面预设均在本机运行。模型来源与许可见 app/third_party。\n"
         "app 和 runtime 是应用的一部分，请与启动程序放在同一文件夹。"
         "程序源码在 app 文件夹，第三方来源和许可证在 licenses 及 runtime/site-packages 中。\n",

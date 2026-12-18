@@ -318,31 +318,47 @@ def make_master_job(source, video, output=None, audio="", workspace=None, *, cop
                         suffix="8K120_原声母版" if copy_audio else "8K120_双杜比母版")
 
 
+# x265 settings affect only video encoding. No mode changes the requested size or cadence.
+PERFORMANCE = {"speed": ("veryfast", 20), "balanced": ("fast", 18), "quality": ("medium", 16)}
+
+
 def make_desktop_job(source, video, output=None, audio="", workspace=None, *,
                      resolution="8k", fps="120", sr="auto", audio_mode="atmos_auto",
-                     interpolation="auto", style_analysis=None, installed=None, fit_source=None):
+                     interpolation="auto", style_analysis=None, installed=None, fit_source=None,
+                     performance="balanced", strength=100, pan_strength=100):
     """Plan the editable desktop output from an already probed source."""
     if audio_mode not in ("atmos_auto", "copy", "hires", "aac", "eac3", "none"):
         raise ValueError("未知的音频处理方式")
     if fps is None:
         raise ValueError("请选择输出帧率")
-    from media_style import model_inventory, select_models
+    from media_style import ANIMATION_SR, DESKTOP_SR, model_inventory, select_models
+    if performance not in PERFORMANCE:
+        raise ValueError("未知的性能模式")
+    if sr not in ("auto", "off", *DESKTOP_SR):
+        raise ValueError("未知的画面超分方式")
+    for title, amount in (("超分强度", strength), ("慢移修正", pan_strength)):
+        if type(amount) is not int or not 0 <= amount <= 100:
+            raise ValueError(f"{title}须为 0 到 100 的整数")
     if fit_source is None:
         fit_source = resolution in RESOLUTIONS
     cfg = plan_picture(source, resolution=resolution, fps=fps,
-                       sr="auto" if sr == "animesr_v2" else sr, fit_source=fit_source)
+                       sr="off" if strength == 0 else "auto" if sr in ANIMATION_SR else sr,
+                       fit_source=fit_source)
     plan = cfg["picture_plan"]
     if not plan.get("error"):
         select_models(plan, sr, interpolation, style_analysis or {"style": "unknown"},
-                      model_inventory() if installed is None else installed)
+                      model_inventory() if installed is None else installed,
+                      performance=performance, strength=strength, pan_strength=pan_strength)
     cfg["desktop_export"] = True
     if (sorted((cfg["width"], cfg["height"])) == [4320, 7680]
             and cfg["target_fps"] in ("120", "120000/1001") and audio_mode in ("atmos_auto", "copy")):
         cfg["master_8k120"] = True
         if audio_mode == "copy":
             cfg["master_copy_audio"] = True
-    return _picture_job(cfg, video, output, "" if audio_mode == "none" else audio, workspace,
-                        audio_mode=audio_mode, suffix=f"{cfg['width']}x{cfg['height']}_DV84")
+    _picture_job(cfg, video, output, "" if audio_mode == "none" else audio, workspace,
+                 audio_mode=audio_mode, suffix=f"{cfg['width']}x{cfg['height']}_DV84")
+    cfg["preset"], cfg["crf"] = PERFORMANCE[performance]
+    return cfg
 
 
 def _cut_expression(intervals):

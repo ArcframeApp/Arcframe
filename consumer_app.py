@@ -26,14 +26,14 @@ from PyQt5.QtWidgets import (QApplication, QBoxLayout, QButtonGroup, QDoubleSpin
                              QVBoxLayout, QWidget)
 
 from glass_ui import GlassStage, use_system_caption
-from studio_controls import (ExportChoice, ShotList, action_icon, bar, button, label, line,
+from studio_controls import (ExportChoice, StrengthSlider, ShotList, action_icon, bar, button, label, line,
                              timecode, STUDIO_STYLE)
 from edit_timeline import EditTimeline, MediaOverview
 from preview_player import PreviewPlayer, PreviewProxy, preview_command
 from app_identity import APP_NAME, app_icon, configure_application
 from bili_archive import prepared_inputs
 from consumer_audio import master_audio_plan
-from media_style import classify_video, INTERP_NAMES, SR_NAMES, STYLE_LABELS
+from media_style import classify_video, INTERP_NAMES, RIFE_MODELS, SR_NAMES, STYLE_LABELS
 from consumer_picture import RESOLUTIONS, _delivery_size, make_desktop_job, recommend_picture
 from pipeline import AUDIO_BITRATES_KBPS, MP4_COPY_CODECS, Pipeline, PipelineCancelled, find_tool
 from quality import inspect_audio, inspect_media, QualityError
@@ -171,10 +171,8 @@ class ExportThread(QThread):
                 self.plan_text.emit(plan["detail"] + "。\n" + sound)
                 self.stage_text.emit(f"{Path(video).name}　·　{cfg['width']} × {cfg['height']}　·　{plan['output_fps']} fps")
                 def stage(name, *_):
-                    if "RIFE 4.25" in name or "AnimeSR" in name:
+                    if "RIFE " in name or "超分" in name:
                         self.stage_text.emit(name.split(" ", 1)[-1])
-                    elif plan.get("sr_method") == "realesrgan_x4plus" and "Real-ESRGAN" in name:
-                        self.stage_text.emit("正在用 Real-ESRGAN 做 AI 画面超分并编码")
                     elif plan["method"] == "motion_interpolation" and name.startswith("1/"):
                         self.stage_text.emit(f"正在生成中间帧并编码画面　·　目标 {plan['output_fps']} fps")
                     else:
@@ -206,12 +204,16 @@ def result_lines(report, master=False, *, custom_audio=None):
     lines = [picture]
     motion = report.get("export", {}).get("video_interpolation") or {}
     if motion.get("applied"):
-        lines.append("RIFE 4.25 · 运动插帧")
+        engine = INTERP_NAMES.get(plan.get("interpolation"), "RIFE 4.25")
+        lines.append(engine + " · 运动插帧")
     elif plan.get("method") == "motion_interpolation":
         lines.append("FFmpeg MCI · 运动插帧")
     enhancement = report.get("export", {}).get("video_super_resolution") or {}
     if enhancement.get("detail"):
         lines.append(enhancement["detail"])
+    elapsed = report.get("export", {}).get("elapsed_seconds")
+    if elapsed:
+        lines.append(f"用时 {elapsed:.1f} 秒")
     if master:
         confirmed = media.get("atmos") == "confirmed" and media.get("audio_codec") == "eac3"
         lines.append("杜比全景声　·　已校验 E-AC-3 JOC 音轨" if confirmed else "报告缺少 E-AC-3 JOC 音轨验证结果")
@@ -827,15 +829,21 @@ class SubmissionWindow(QMainWindow):
         })
         self.interpolation = self.choice("插帧模型", {
             "auto": "自动 · 按片源选择", "rife425": "RIFE 4.25 · 动画 / 快速运动",
+            "rife46": "RIFE 4.6 · 轻量插帧 / 动画预览",
             "mci": "FFmpeg MCI · 实拍 / 常规运动",
         })
         self.interpolation.setToolTip("提高帧率时生效。RIFE 估计物体运动，MCI 使用 FFmpeg 运动补偿。")
         self.sr = self.choice("画面超分", {
             "auto": "自动 · 按片源选择", "animesr_v2": "AnimeSR v2 · 二维动画 / 线稿",
+            "realesr_animevideo_v3": "AnimeVideo v3 · 番剧 / 快速放大",
+            "realesrgan_x4plus_anime": "ESRGAN Anime · 插画 / 动画单帧",
             "realesrgan_x4plus": "Real-ESRGAN · 实拍 / 三维",
             "off": "关闭 · 仅缩放，保留原有质感",
         })
-        self.sr.setToolTip("AnimeSR v2 利用相邻帧恢复二维线条，Real-ESRGAN 逐帧增强纹理。两者均做 4 倍推理。")
+        for field in (self.interpolation, self.sr):
+            field.setObjectName("model")
+        self.sr.setToolTip("AnimeSR v2 利用相邻帧恢复线条。AnimeVideo v3 支持 2、3、4 倍推理。"
+                           "Real-ESRGAN x4plus 的动画版和通用版均为逐帧 4 倍放大。")
         self.audio_mode = self.choice("音频方式", AUDIO_LABELS)
         self.dimensions = QWidget()
         dims = QHBoxLayout(self.dimensions)
@@ -869,7 +877,7 @@ class SubmissionWindow(QMainWindow):
         self.model_hint = info_label("modelHint")
         self.detail = info_label("detail")
         self.detail.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        self.video_grid = self.section("视频")
+        self.video_grid = self.section("视频", "HEVC 10-bit   ·   Dolby Vision 8.4")
         self.model_grid = self.section("画面增强")
         self.sound_grid = self.section("音频")
         for grid, row, title, widget in (
@@ -882,12 +890,8 @@ class SubmissionWindow(QMainWindow):
             widget.currentIndexChanged.connect(self.settings_edited)
         self.video_grid.addWidget(self.dimensions, 1, 1)
         self.video_grid.addWidget(self.custom_fps, 4, 1)
-        for row, title, value in ((5, "编码", "HEVC 10-bit"), (6, "色彩", "Dolby Vision 8.4")):
-            self.video_grid.addWidget(label(title, "caption"), row, 0)
-            field = label(value, "readonly")
-            field.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-            self.video_grid.addWidget(field, row, 1)
-        self.model_grid.addWidget(self.model_hint, 2, 0, 1, 2)
+        self.make_tuning()
+        self.model_grid.addWidget(self.model_hint, 5, 0, 1, 2)
         self.sound_grid.addWidget(label("音轨", "caption"), 0, 0)
         track = QHBoxLayout()
         track.setSpacing(4)
@@ -905,7 +909,56 @@ class SubmissionWindow(QMainWindow):
         column.addStretch()
         self.preset.currentIndexChanged.connect(self.apply_preset)
 
-    def section(self, title):
+    def make_tuning(self):
+        strip = QFrame()
+        strip.setObjectName("reviewTabs")
+        row = QHBoxLayout(strip)
+        row.setContentsMargins(2, 2, 2, 2)
+        row.setSpacing(1)
+        self.performance_group = QButtonGroup(strip)
+        self.performance_buttons = {}
+        for key, title, hint in (
+                ("speed", "速度", "动画自动优先轻量模型，手选模型不变。x265 veryfast · CRF 20"),
+                ("balanced", "均衡", "沿用默认模型与编码参数。x265 fast · CRF 18"),
+                ("quality", "画质", "AnimeVideo v3 使用 4 倍推理，编码更精细。x265 medium · CRF 16")):
+            item = button("", title, hint, self.settings_edited, "review")
+            item.setCheckable(True)
+            item.setProperty("mode", key)
+            self.performance_group.addButton(item)
+            self.performance_buttons[key] = item
+            row.addWidget(item, 1)
+        self.performance_buttons["balanced"].setChecked(True)
+        self.model_grid.addWidget(label("性能", "caption"), 2, 0)
+        self.model_grid.addWidget(strip, 2, 1)
+
+        def amount(row, title, hint):
+            box = QWidget()
+            line = QHBoxLayout(box)
+            line.setContentsMargins(0, 0, 0, 0)
+            line.setSpacing(5)
+            caption = label(title, "caption")
+            caption.setFixedWidth(53)
+            slider = StrengthSlider(title, hint)
+            value = label("100%", "strengthValue")
+            value.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            value.setFixedWidth(36)
+            slider.sliderMoved.connect(lambda n: value.setText(f"{n}%"))
+            slider.valueChanged.connect(lambda n: value.setText(f"{n}%"))
+            slider.valueChanged.connect(self.settings_edited)
+            line.addWidget(caption)
+            line.addWidget(slider, 1)
+            line.addWidget(value)
+            box.setToolTip(slider.toolTip())
+            self.model_grid.addWidget(box, row, 0, 1, 2)
+            return box, slider, value
+
+        self.strength_row, self.strength, self.strength_value = amount(
+            3, "超分强度", "0% 跳过模型，100% 完全使用模型结果，中间值保留部分原片质感。")
+        self.pan_row, self.pan_strength, self.pan_value = amount(
+            4, "慢移修正", "二维动画使用 RIFE 插至三倍帧率以上时，修正慢速平移的节奏。0% 关闭修正。")
+        self.pan_row.hide()
+
+    def section(self, title, note=""):
         self.groups.addWidget(line())
         body = QWidget()
         grid = QGridLayout(body)
@@ -922,6 +975,12 @@ class SubmissionWindow(QMainWindow):
         section = button("down", title, "展开或折叠" + title, toggle, "section", 14)
         section.setCheckable(True)
         section.setChecked(True)
+        if note:
+            meta = label(note, "readonly")
+            meta.setAttribute(Qt.WA_TransparentForMouseEvents)
+            header = QHBoxLayout(section)
+            header.setContentsMargins(58, 0, 6, 0)
+            header.addWidget(meta, 1, Qt.AlignRight | Qt.AlignVCenter)
         self.groups.addWidget(section)
         self.groups.addWidget(body)
         self.sections.append((section, body))
@@ -1358,6 +1417,11 @@ class SubmissionWindow(QMainWindow):
         if preset:
             with QSignalBlocker(self.aspect):
                 self.aspect.setCurrentIndex(0)
+            self.performance_buttons["balanced"].setChecked(True)
+            for slider, value_label in ((self.strength, self.strength_value), (self.pan_strength, self.pan_value)):
+                with QSignalBlocker(slider):
+                    slider.setValue(100)
+                value_label.setText("100%")
             for name, value in preset.options().items():
                 field = getattr(self, name)
                 with QSignalBlocker(field):
@@ -1380,6 +1444,13 @@ class SubmissionWindow(QMainWindow):
 
     def job_options(self):
         options = self.desktop_options()
+        mode = self.performance_group.checkedButton().property("mode")
+        if mode != "balanced":
+            options["performance"] = mode
+        if self.strength.value() != 100 and options["sr"] != "off":
+            options["strength"] = self.strength.value()
+        if self.pan_strength.value() != 100:
+            options["pan_strength"] = self.pan_strength.value()
         if self.resolution.currentData() == "custom" or self.aspect.currentData() == "canvas":
             options["fit_source"] = self.aspect.currentData() == "source"
         return options
@@ -1387,6 +1458,8 @@ class SubmissionWindow(QMainWindow):
     def export_plan(self):
         options = self.job_options()
         mode = options["audio_mode"]
+        self.pan_row.hide()
+        self.strength_row.setVisible(options["sr"] != "off" and options["resolution"] != "source")
         if not self.info:
             preset = PRESETS.get(self.preset.currentData())
             return preset.description if preset else "本机导出杜比视界 8.4。选择视频后可预览导出规格。"
@@ -1398,15 +1471,22 @@ class SubmissionWindow(QMainWindow):
         motion = INTERP_NAMES[plan["interpolation"]]
         enhancement = SR_NAMES[plan["sr_method"]] if plan["resize"] != "native" else "原尺寸"
         notes = list(plan["model_notes"])
-        if (plan["interpolation"] == "rife425" and plan["source_fps"] == "24000/1001"
+        self.pan_row.setVisible(plan["pan_available"])
+        if not self.strength.value() and options["sr"] != "off" and plan["resize"] == "upscale":
+            notes.append("强度为 0%，跳过超分模型")
+        elif plan["sr_method"] == "native":
+            self.strength_row.hide()
+        if (plan["interpolation"] in RIFE_MODELS and plan["source_fps"] == "24000/1001"
                 and plan["output_fps"] == "120"):
             notes.append("23.976 fps 原片选 119.88 fps 可用整倍数加速")
         for field, method in ((self.interpolation, motion), (self.sr, enhancement)):
             if field.currentData() == "auto":
                 field.setItemText(0, "自动   ·   " + method)
         selected = f"{style}   ·   {motion}   /   {enhancement}"
-        if options["interpolation"] == options["sr"] == "auto" and analysis.get("samples"):
+        if "auto" in (options["interpolation"], options["sr"]) and analysis.get("samples"):
             selected = f"{style}   ·   {analysis.get('votes', 0)} / {analysis['samples']} 帧判断一致"
+            if plan.get("model_scale"):
+                selected += f"   ·   {plan['model_scale']}× 推理"
         if analysis.get("reason") and "auto" in (options["interpolation"], options["sr"]):
             notes.append(analysis["reason"])
         if notes:
@@ -1418,7 +1498,7 @@ class SubmissionWindow(QMainWindow):
             tip += f" 最高类别平均分 {analysis['score']:.1%}。"
             if analysis.get("style") == "unknown":
                 tip += " 平均分低于 72% 或一致票不足 75%，使用保守方案。"
-        self.model_hint.setToolTip(tip + " 手选模型优先。")
+        self.model_hint.setToolTip(tip + " 手选模型优先。 " + plan["sr_detail"])
         self.model_hint.setVisible(bool(notes) or "auto" in (options["interpolation"], options["sr"]))
         source = self.audio_info if self.soundtrack else self.info
         if mode != "none" and not source.get("audio_streams"):

@@ -1,6 +1,8 @@
 """Exercise a release ZIP using the Python and media tools shipped inside it."""
+import hashlib
 import json
 import os
+import runpy
 from pathlib import Path
 import subprocess
 import sys
@@ -14,15 +16,30 @@ def probe(ffprobe, video):
     return json.loads(data)["streams"]
 
 
+def verify_animation_models(bundle, source):
+    """Validate the optional set against the release tag, even on a host without Vulkan."""
+    expected = runpy.run_path(str(source / "packaging/build_portable.py"))["ANIMATION_FILES"]
+    tools = bundle / "app" / "tools"
+    sources = json.loads((bundle / "licenses/sources.json").read_text("utf-8"))
+    if "Animation models" not in sources and not any((tools / name).exists() for name in expected):
+        return
+    if sources.get("Animation models", {}).get("files") != expected:
+        raise ValueError("Animation model inventory differs from release tag")
+    for name, digest in expected.items():
+        if hashlib.sha256((tools / name).read_bytes()).hexdigest() != digest:
+            raise ValueError(f"Packaged model failed SHA-256 verification: {name}")
+
+
 def main(bundle, source, result):
     result.mkdir(parents=True, exist_ok=False)
     app = bundle / "app"
     # Check text after normalizing checkout line endings on Windows.
     for filename in ("cli.py", "consumer_app.py", "glass_ui.py", "consumer_picture.py", "pipeline.py",
                      "app_identity.py", "assets/app.svg", "preview_player.py", "edit_timeline.py",
-                     "studio_controls.py"):
+                     "studio_controls.py", "media_style.py", "video_sr.py", "rife425_engine.py", "animesr_engine.py"):
         if (app / filename).read_text("utf-8") != (source / filename).read_text("utf-8"):
             raise ValueError(f"Packaged source differs from release tag: {filename}")
+    verify_animation_models(bundle, source)
     # Exercise the isolated Qt bindings even on Windows CI hosts without an audio endpoint.
     audio = bundle / "runtime/site-packages/PyQt5/Qt5/plugins/audio"
     for plugin in ("qtaudio_windows.dll", "qtaudio_wasapi.dll"):

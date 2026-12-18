@@ -28,6 +28,16 @@ def command(args):
 
 @unittest.skipUnless(HAS_NUMPY, "numpy required")
 class AnalysisMathTests(unittest.TestCase):
+    def test_desktop_gpu_threshold_amortizes_setup_across_frames_and_respects_cpu_override(self):
+        from unittest.mock import patch
+        with patch.dict("os.environ", DOLBY_FORCE_CPU_ANALYSIS="0"):
+            self.assertTrue(analysis._use_opencl(1920, 804, 120, True))
+            self.assertFalse(analysis._use_opencl(1920, 804, 120, False))
+            self.assertFalse(analysis._use_opencl(320, 180, 4, True))
+            self.assertTrue(analysis._use_opencl(3840, 2160, 1, False))
+        with patch.dict("os.environ", DOLBY_FORCE_CPU_ANALYSIS="1"):
+            self.assertFalse(analysis._use_opencl(7680, 3216, 30, True))
+
     def test_quantization_uses_half_up_and_cm4_clamps_are_separate(self):
         self.assertEqual(analysis.quantize_pq(2.5 / 4095), 3)
         self.assertEqual(analysis.quantize_pq(1.5 / 4095), 2)
