@@ -1,4 +1,4 @@
-# Arcframe 弧光
+# <img src="assets/app.svg" alt="" width="40" height="40" align="middle"> Arcframe 弧光
 
 Arcframe is a Windows desktop app for video upscaling, motion interpolation and Dolby Vision export up to 8K at 120 fps. Each MP4 comes with a report covering decoded frame rate, cuts, Dolby Vision metadata and audio.
 
