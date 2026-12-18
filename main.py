@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Desktop interface for the 8K Dolby Workstation processing engine."""
+"""Advanced desktop interface for Arcframe."""
 import sys
 import shutil
 import threading
@@ -265,7 +265,7 @@ class MainWindow(QMainWindow):
 
     def __init__(self):
         super().__init__()
-        self.setWindowTitle(f"杜比工作站 · v{VERSION}")
+        self.setWindowTitle(f"弧光 Arcframe · 高级工作站 · v{VERSION}")
         self.resize(1180, 780)
         self.setMinimumSize(900, 600)
         self.setAcceptDrops(True)

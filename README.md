@@ -2,9 +2,9 @@
 
 弧光是一款 Windows 视频增强工具。导入视频，预览镜头，在同一窗口选择插帧、超分和音频参数，最高可导出 8K 120 帧 MP4。成片旁的质量报告记录实测帧率、切镜、杜比视界和音轨。
 
-**[下载 Windows x64 便携版](https://github.com/a13718434469/8K-Dolby-Workstation/releases/latest/download/8K-Dolby-Workstation-Windows-x64.zip)** · [SHA-256](https://github.com/a13718434469/8K-Dolby-Workstation/releases/latest/download/8K-Dolby-Workstation-Windows-x64.zip.sha256) · [v3.3.0 发布说明](https://github.com/a13718434469/8K-Dolby-Workstation/releases/tag/v3.3.0) · [English](README.en.md)
+**[下载 Windows x64 便携版](https://github.com/a13718434469/Arcframe/releases/latest/download/Arcframe-Windows-x64.zip)** · [SHA-256](https://github.com/a13718434469/Arcframe/releases/latest/download/Arcframe-Windows-x64.zip.sha256) · [v4.0.0 发布说明](https://github.com/a13718434469/Arcframe/releases/tag/v4.0.0) · [English](README.en.md)
 
-下图展示弧光当前源码版。完整解压本版便携包后双击 **弧光.exe**。上方下载链接指向最近发布的版本，[v3.3.0](https://github.com/a13718434469/8K-Dolby-Workstation/releases/download/v3.3.0/workstation-ui.mp4) 使用旧名称和双标签界面。
+完整解压 `Arcframe-Windows-x64.zip`，双击 `弧光\弧光.exe` 即可启动。便携版已包含 Python 运行环境、FFmpeg 和视频增强模型。使用 GPU 加速时，请先更新显卡驱动。
 
 **拖入视频或按 Ctrl+O 导入，确认右侧参数后点「开始导出」。** 默认输出 8K、120 fps、杜比视界 8.4 和杜比全景声。全景声需要合规的 E-AC-3 JOC 音轨或已配置的授权编码器。普通音轨可点「改用原音轨」保留原声。
 
@@ -116,11 +116,11 @@
 
 ![同一时刻的原片和成片，慢放观察硬切前后的画面](docs/comparison/big-buck-bunny.gif)
 
-[下载原片](https://github.com/a13718434469/8K-Dolby-Workstation/releases/download/v3.3.0/big-buck-bunny-source.mp4) · [下载 8K120 成片](https://github.com/a13718434469/8K-Dolby-Workstation/releases/download/v3.3.0/big-buck-bunny-8k120.mp4) · [逐帧核验及复现方法](docs/comparison/README.md)
+[下载原片](https://github.com/a13718434469/Arcframe/releases/download/v3.3.0/big-buck-bunny-source.mp4) · [下载 8K120 成片](https://github.com/a13718434469/Arcframe/releases/download/v3.3.0/big-buck-bunny-8k120.mp4) · [逐帧核验及复现方法](docs/comparison/README.md)
 
 原片第 24 帧与成片第 120 帧同在 1.000 秒切镜。成片有 300 帧 Dolby Vision 8.4 亮度元数据，保留影片原始 AAC 音轨。对比动画 © 2008 Blender Foundation，节选、超分与色调映射由本项目完成。[素材授权与署名](docs/comparison/NOTICE.md)
 
-**细线、遮挡和连续切镜**另有一段带 120 Hz 运动真值的测试片，可查看误差最大的插值帧，并对照两台机器的实测耗时、显存和临时空间。[运动测试与硬件实测](https://github.com/a13718434469/8K-Dolby-Workstation/blob/v3.3.0/docs/comparison-lab/README.md) · [测试原片](https://github.com/a13718434469/8K-Dolby-Workstation/releases/download/v3.3.0/motion-lab-source.mp4) · [8K120 输出](https://github.com/a13718434469/8K-Dolby-Workstation/releases/download/v3.3.0/motion-lab-8k120.mp4)
+**细线、遮挡和连续切镜**另有一段带 120 Hz 运动真值的测试片，可查看误差最大的插值帧，并对照两台机器的实测耗时、显存和临时空间。[运动测试与硬件实测](docs/comparison-lab/README.md) · [测试原片](https://github.com/a13718434469/Arcframe/releases/download/v3.3.0/motion-lab-source.mp4) · [8K120 输出](https://github.com/a13718434469/Arcframe/releases/download/v3.3.0/motion-lab-8k120.mp4)
 
 ## 开始制作
 
@@ -157,7 +157,7 @@ python cli.py --master-8k120 -i assets/preview-24fps.mp4 --plan
 
 桌面预设按素材的显示比例和方向匹配输出尺寸。源素材决定能保留的真实细节，超分模型推测出的纹理可能与原始拍摄细节有差异。已调色的 HDR 和杜比视界素材使用高精度处理。
 
-便携版附带运行时、FFmpeg、dovi_tool、Real-ESRGAN 和 FlashSR。开发者可用 `run.bat` 打开单页导出界面，或用 `main.py` 打开高级工作站。
+便携版包含 RIFE 4.25、AnimeSR v2、Real-CUGAN SE、Real-ESRGAN 等模型，以及 FFmpeg、dovi_tool 和 FlashSR。开发者可用 `run.bat` 打开单页导出界面，或用 `main.py` 打开高级工作站。
 
 ### 命令行兼容性
 
@@ -222,14 +222,14 @@ python cli.py --master-8k120 -i assets/preview-24fps.mp4 --plan
 自动安装脚本支持 Windows 10 / 11、**64 位 Python 3.10+**。原片保留 / 转码不需要 AI GPU。RIFE 和 Real-ESRGAN 使用 Vulkan，需要支持 Vulkan 的 GPU 与正常驱动，不要求 CUDA / PyTorch。
 
 ```powershell
-git clone https://github.com/a13718434469/8K-Dolby-Workstation.git
-cd 8K-Dolby-Workstation
+git clone https://github.com/a13718434469/Arcframe.git
+cd Arcframe
 
 # 基础环境、FFmpeg、dovi_tool 与 Python 依赖
 .\setup.bat -CoreOnly
 .\run.bat
 
-# 另装完整 AI 环境；-WithDovi 保留为兼容旧命令的选项
+# 安装高级工作站依赖和基础模型
 .\setup.bat -WithDovi
 
 # 仅检查安装；或在已手动放好工具时仅装依赖并检查
@@ -237,13 +237,17 @@ cd 8K-Dolby-Workstation
 .\setup.bat -SkipDownloads
 ```
 
-`setup.bat` 不加参数会安装完整 AI 工具和模型。安装器使用项目内 `.venv`，从原项目官方发行包下载，校验 FFmpeg 官方 SHA256，跳过已完整安装的工具。工具包下载最多等待 20 分钟，校验清单最多等待 2 分钟，失败后可重试或手动安装。首次运行 `run.bat` 缺少可用环境时，会安装基础环境。
+`setup.bat` 不加参数会安装高级工作站依赖和基础模型。需要完整动画模型和 DirectML 运行环境时，可直接下载页首的便携版，或按[构建说明](packaging/BUILD.md)准备相应文件。安装器使用项目内 `.venv`，从原项目官方发行包下载，校验 FFmpeg 官方 SHA256，跳过已完整安装的工具。工具包下载最多等待 20 分钟，校验清单最多等待 2 分钟，失败后可重试或手动安装。首次运行 `run.bat` 缺少可用环境时，会安装基础环境。
 
 Python 依赖包含 `boto3`。安装工作站不会获得 Dolby 商业编码器许可证，也不会创建 AWS 账户、存储桶或服务角色。自动生成 Atmos 需要按 [配置说明](ATMOS_SETUP.md) 选择可用后端；仅保留已有 JOC 不需要新编码器。
 
-桌面入口也可直接运行：
+也可直接运行以下任一桌面入口。
 
 ```powershell
+# 单页导出界面
+.\.venv\Scripts\python.exe consumer_app.py
+
+# 高级工作站
 .\.venv\Scripts\python.exe main.py
 ```
 
@@ -455,8 +459,8 @@ python -m unittest discover -s tests -p test_8k.py -v
 
 **测试范围不包含本轮真实 DEE / AWS 新 JOC 编码或 B站识别。**预制 JOC 适配测试不会证明普通音轨已被编码成 Atmos，模拟 AWS 测试也不会证明服务端已接受请求。AI 替代推理测试不代替真实 GPU 与长片画质验收。部署者须完成 [真实编码及平台验收](ATMOS_SETUP.md) 后再据实声明支持情况。
 
-GitHub Actions 在 Windows / Ubuntu、Python 3.10 / 3.12 上运行回归。入口是 `main.py`（桌面）、`cli.py`（命令行），核心是 `pipeline.py`（处理）、`quality.py`（交付检查）、`atmos_encoding.py`（PCM / DEE）与 `atmos_cloud.py`（云编码），安装逻辑在 `setup.ps1`。
+GitHub Actions 在 Windows / Ubuntu、Python 3.10 / 3.12 上运行回归。入口是 `consumer_app.py`（单页导出）、`main.py`（高级工作站）、`cli.py`（命令行），核心是 `pipeline.py`（处理）、`quality.py`（交付检查）、`atmos_encoding.py`（PCM / DEE）与 `atmos_cloud.py`（云编码），安装逻辑在 `setup.ps1`。
 
 ## 许可证
 
-项目代码采用 [MIT License](LICENSE)。FFmpeg、RIFE、Real-ESRGAN、dovi_tool、MediaInfo、boto3 和模型遵循各自许可证。DEE 由用户按 Dolby 授权条件取得，AWS 由用户按服务条款使用与付费；项目开源许可不授予第三方商业软件许可。本仓库不捆绑第三方程序、模型或许可证。
+项目代码采用 [MIT License](LICENSE)。FFmpeg、RIFE、Real-ESRGAN、dovi_tool、MediaInfo、boto3 和模型遵循各自许可证。DEE 由用户按 Dolby 授权条件取得，AWS 由用户按服务条款使用与付费；项目开源许可不授予第三方商业软件许可。第三方代码和模型的来源及许可见 [third_party](third_party/) 和便携版中的 `licenses` 目录。

@@ -17,7 +17,7 @@ def _atmos_options(args):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Dolby Workstation — 原片保留、原生高精度转码与可选 AI 增强")
+    parser = argparse.ArgumentParser(description="Arcframe — 原片保留、原生高精度转码与可选 AI 增强")
     parser.add_argument("-i", "--input", help="输入视频")
     parser.add_argument("-o", "--output", help="新的 MP4 输出路径；不会覆盖已有文件")
     parser.add_argument("--route", choices=("preserve", "transcode", "enhance"), default="preserve", help="默认原片保留")
