@@ -11,6 +11,10 @@ import numpy as np
 
 import animesr_engine as sr
 
+# Match consumer_app on Windows before discovery or a PNG test loads Qt's older MSVC DLLs.
+if os.name == "nt":
+    sr.runtime()
+
 
 class WindowSession:
     """Expose the temporal inputs independently of local model availability."""
