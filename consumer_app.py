@@ -33,7 +33,7 @@ from preview_player import PreviewPlayer, PreviewProxy, preview_command
 from app_identity import APP_NAME, app_icon, configure_application
 from bili_archive import prepared_inputs
 from consumer_audio import master_audio_plan
-from media_style import classify_video, INTERP_NAMES, RIFE_MODELS, SR_NAMES, STYLE_LABELS
+from media_style import classify_video, INTERP_NAMES, MOTION_LABELS, RIFE_MODELS, SR_NAMES, STYLE_LABELS
 from consumer_picture import RESOLUTIONS, _delivery_size, make_desktop_job, recommend_picture
 from pipeline import AUDIO_BITRATES_KBPS, MP4_COPY_CODECS, Pipeline, PipelineCancelled, find_tool
 from render_eta import RenderEstimate, duration_label
@@ -939,7 +939,7 @@ class SubmissionWindow(QMainWindow):
         self.performance_buttons = {}
         for key, title, hint in (
                 ("speed", "速度", "动画自动优先轻量模型，手选模型不变。x265 veryfast · CRF 20"),
-                ("balanced", "均衡", "沿用默认模型与编码参数。x265 fast · CRF 18"),
+                ("balanced", "均衡", "根据画面变化和放大倍率选模型。x265 fast · CRF 18"),
                 ("quality", "画质", "AnimeVideo v3 使用 4 倍推理，编码更精细。x265 medium · CRF 16")):
             item = button("", title, hint, self.settings_edited, "review")
             item.setCheckable(True)
@@ -1487,7 +1487,11 @@ class SubmissionWindow(QMainWindow):
         cfg = make_desktop_job(self.info, self.prepared_video, output="preview.mp4",
                                audio=self.soundtrack, style_analysis=analysis, **options)
         plan = cfg["picture_plan"]
-        style = STYLE_LABELS[analysis.get("style", "unknown")]
+        style = STYLE_LABELS.get(analysis.get("style"), STYLE_LABELS["unknown"])
+        if analysis.get("mixed_graphics"):
+            style = "二维 / 三维待定"
+        elif analysis.get("artwork"):
+            style = "插画" if analysis["artwork"] == "illustration" else "漫画"
         motion = INTERP_NAMES[plan["interpolation"]]
         enhancement = SR_NAMES[plan["sr_method"]] if plan["resize"] != "native" else "原尺寸"
         notes = list(plan["model_notes"])
@@ -1504,9 +1508,17 @@ class SubmissionWindow(QMainWindow):
                 field.setItemText(0, "自动   ·   " + method)
         selected = f"{style}   ·   {motion}   /   {enhancement}"
         if "auto" in (options["interpolation"], options["sr"]) and analysis.get("samples"):
-            selected = f"{style}   ·   {analysis.get('votes', 0)} / {analysis['samples']} 帧判断一致"
+            parts = [style]
+            if analysis.get("motion") in MOTION_LABELS:
+                parts.append(MOTION_LABELS[analysis["motion"]])
             if plan.get("model_scale"):
-                selected += f"   ·   {plan['model_scale']}× 推理"
+                scale = plan["model_scale"]
+                target = max(out / src for out, src in zip(plan["active_size"], plan["source_size"]))
+                parts.append(f"{scale}× 推理" if target <= scale + .01 else f"{scale}× 后放至 {target:.3g}×")
+            selected = " · ".join(parts)
+            why = plan["auto_reasons"]
+            if why and not notes:
+                selected += "\n" + " · ".join(why[k] for k in ("interpolation", "sr") if k in why)
         if analysis.get("reason") and "auto" in (options["interpolation"], options["sr"]):
             notes.append(analysis["reason"])
         if notes:
@@ -1516,9 +1528,16 @@ class SubmissionWindow(QMainWindow):
         tip = analysis.get("reason") or f"本机抽取 {samples} 帧，{analysis.get('votes', 0)} 帧判断一致。"
         if "score" in analysis:
             tip += f" 最高类别平均分 {analysis['score']:.1%}。"
-            if analysis.get("style") == "unknown":
+            if analysis.get("mixed_graphics"):
+                tip += " 二维和三维分票，插帧按绘制画面处理，超分沿用通用方案。"
+            elif analysis.get("style") == "unknown":
                 tip += " 平均分低于 72% 或一致票不足 75%，使用保守方案。"
-        self.model_hint.setToolTip(tip + " 手选模型优先。 " + plan["sr_detail"])
+        if analysis.get("compared_pairs"):
+            tip += f" 近静止帧对 {analysis.get('still_pairs', 0)} / {analysis['compared_pairs']}。"
+        for key, name in (("interpolation", motion), ("sr", enhancement)):
+            if key in plan["auto_reasons"]:
+                tip += f"\n{name} · {plan['auto_reasons'][key]}"
+        self.model_hint.setToolTip(tip + "\n手选模型优先。 " + plan["sr_detail"])
         self.model_hint.setVisible(bool(notes) or "auto" in (options["interpolation"], options["sr"]))
         source = self.audio_info if self.soundtrack else self.info
         if mode != "none" and not source.get("audio_streams"):

@@ -138,3 +138,96 @@ class ModelSelectionTests(unittest.TestCase):
             probe = classify_video("in", self.source, "ffmpeg", threading.Event(), Path("missing.onnx"))
             launch.assert_not_called()
         self.assertEqual(probe["style"], "unknown")
+
+    def test_motion_requires_textured_pairs_in_multiple_regions(self):
+        import numpy as np
+        from media_style import _motion_counts, _motion_profile
+
+        changes = []
+        solid = np.zeros((5, 32, 32, 3), np.uint8)
+        solid[:, :, :, 1] = 255
+        self.assertEqual(_motion_counts(solid, changes), (0, 0))
+        base = np.zeros((32, 32, 3), np.uint8)
+        base[16:] = 40
+        seq = np.stack([base + offset for offset in (0, 0, 12, 24, 120, 120)])
+        self.assertEqual(_motion_counts(seq, changes), (2, 4))
+        self.assertEqual(changes, [0, 12, 12, 0])
+        self.assertFalse(_motion_profile(changes, 2))
+        self.assertFalse(_motion_profile(changes * 2, 1))
+        self.assertEqual(_motion_profile(changes * 2, 2)["motion"], "held")
+        for level, change in (("gentle", 2), ("active", 6), ("rapid", 11)):
+            self.assertEqual(_motion_profile([change] * 7 + [32], 2)["motion"], level)
+
+    def test_subtypes_require_agreement_and_mixed_graphics_do_not_include_live(self):
+        anime, cg, live, comic, art = ([0, 1, 0, 0, 0], [1, 0, 0, 0, 0], [0, 0, 0, 0, 1],
+                                       [0, 0, 1, 0, 0], [0, 0, 0, 1, 0])
+        self.assertEqual(consensus([art] * 4 + [anime])["artwork"], "illustration")
+        self.assertEqual(consensus([comic] * 5)["artwork"], "comic")
+        self.assertNotIn("artwork", consensus([comic] * 3 + [anime] * 2))
+        mixed = consensus([anime] * 3 + [cg] * 2)
+        self.assertTrue(mixed["mixed_graphics"])
+        self.assertEqual(mixed["style"], "unknown")
+        self.assertNotIn("mixed_graphics", consensus([live] * 3 + [cg, anime]))
+
+    def smart_plan(self, level="gentle", style="animation", **kwargs):
+        from media_style import ANIMATION_SR, RIFE_MODELS
+        full = dict.fromkeys((*ANIMATION_SR, *RIFE_MODELS), True)
+        source = dict(self.source, width=960, height=402,
+                      style_analysis=dict(style=style, motion=level, samples=5, votes=5))
+        return make_desktop_job(source, "in.mp4", "out.mp4",
+                                installed=kwargs.pop("installed", full), **kwargs)["picture_plan"]
+
+    def test_active_image_drives_scale_without_changing_the_canvas(self):
+        for resolution, method, scale in (("1080p", "realcugan_se_conservative", 2),
+                                           ("1440p", "realesr_animevideo_v3", 3),
+                                           ("8k", "animesr_v2", 4)):
+            plan = self.smart_plan(resolution=resolution, fit_source=False)
+            self.assertEqual((plan["sr_method"], plan["model_scale"]), (method, scale))
+            self.assertEqual((plan["interpolation"], plan["output_fps"]), ("rife46", "120"))
+            self.assertEqual(set(plan["auto_reasons"]), {"sr", "interpolation"})
+        plan = self.smart_plan(resolution="1080p", fit_source=False)
+        self.assertEqual(plan["active_size"], [1920, 804])
+        self.assertEqual(plan["output_size"], [1920, 1080])
+        plan = self.smart_plan(resolution="source", fps="source")
+        self.assertEqual((plan["sr_method"], plan["interpolation"], plan["auto_reasons"]),
+                         ("native", "none", {}))
+
+    def test_automatic_motion_speed_and_quality_are_independent(self):
+        for level, mode, method, interp in (
+                ("gentle", "quality", "animesr_v2", "rife425"),
+                ("rapid", "balanced", "animesr_v2", "rife425"),
+                ("held", "balanced", "realesr_animevideo_v3", "rife46"),
+                ("rapid", "speed", "realesr_animevideo_v3", "rife425_lite"),
+                ("active", "speed", "realesr_animevideo_v3", "rife425_lite"),
+                ("gentle", "speed", "realesr_animevideo_v3", "rife46")):
+            plan = self.smart_plan(level, performance=mode)
+            self.assertEqual((plan["sr_method"], plan["interpolation"]), (method, interp))
+        self.assertEqual(self.smart_plan("active", performance="speed", fps="48")["interpolation"], "rife46")
+        plan = self.smart_plan(style_analysis=dict(style="animation", artwork="comic", motion="held"))
+        self.assertEqual(plan["sr_method"], "realesrgan_x4plus_anime")
+        mixed = self.smart_plan(style_analysis=dict(style="unknown", mixed_graphics=True, motion="rapid"))
+        self.assertEqual((mixed["sr_method"], mixed["interpolation"]), ("realesrgan_x4plus", "rife425"))
+        for style in ("unknown", "live"):
+            plan = self.smart_plan("rapid", style=style)
+            self.assertEqual((plan["sr_method"], plan["interpolation"]), ("realesrgan_x4plus", "mci"))
+
+    def test_smart_selection_preserves_overrides_and_explains_fallback(self):
+        for field, name, key in (("sr", "animesr_v2", "sr_method"), ("interpolation", "rife426", "interpolation")):
+            p = self.smart_plan(resolution="1080p", **{field: name})
+            self.assertEqual(p[key], name)
+            self.assertNotIn(field, p["auto_reasons"])
+            self.assertEqual(len(p["auto_reasons"]), 1)
+        fallback = self.smart_plan(resolution="1080p", installed=self.installed)
+        self.assertEqual((fallback["sr_method"], fallback["interpolation"]), ("animesr_v2", "rife425"))
+        self.assertEqual(len(fallback["model_notes"]), 2)
+        self.assertFalse(fallback["auto_reasons"])
+        no_sr = self.smart_plan(strength=0)
+        self.assertEqual(no_sr["sr_method"], "native")
+        self.assertNotIn("sr", no_sr["auto_reasons"])
+        self.assertEqual(self.smart_plan("rapid", installed={"rife426": True})["interpolation"], "rife426")
+
+    def test_unavailable_general_sr_does_not_break_selected_interpolation(self):
+        p = self.smart_plan(style="cg", installed=dict(rife425=True, realesrgan_x4plus=False))
+        self.assertEqual((p["interpolation"], p["sr_method"], p["sr_strength"]), ("rife425", "native", 0))
+        self.assertIn("高精度缩放", p["model_notes"][-1])
+        self.assertNotIn("sr", p["auto_reasons"])

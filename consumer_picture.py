@@ -346,7 +346,8 @@ def make_desktop_job(source, video, output=None, audio="", workspace=None, *,
                        fit_source=fit_source)
     plan = cfg["picture_plan"]
     if not plan.get("error"):
-        select_models(plan, sr, interpolation, style_analysis or {"style": "unknown"},
+        analysis = source.get("style_analysis") if style_analysis is None else style_analysis
+        select_models(plan, sr, interpolation, analysis or {"style": "unknown"},
                       model_inventory() if installed is None else installed,
                       performance=performance, strength=strength, pan_strength=pan_strength)
     cfg["desktop_export"] = True
