@@ -84,6 +84,32 @@ class SuperResolutionTests(unittest.TestCase):
             expected = 110 if i in (15, 16) else 50
             np.testing.assert_allclose(sr.png_pixels(data, 18, 14), expected, atol=1)
 
+    @unittest.skipUnless(importlib.util.find_spec("PyQt5"), "requires Qt PNG support")
+    def test_cugan_preserves_noise_selector_and_packed_rows_across_batches(self):
+        import numpy as np
+        frames = [sr.png_bytes(np.full((7, 9, 3), v, np.uint8)) for v in [10] * 15 + [90, 90, 10, 90]]
+        for model, noise in (("realcugan_se", "0"), ("realcugan_se_conservative", "-1")):
+            def run(args):
+                self.assertEqual(args[args.index("-n") + 1], noise)
+                self.assertEqual(args[args.index("-s") + 1], "2")
+                for file in args[args.index("-i") + 1].glob("*.png"):
+                    (args[args.index("-o") + 1] / file.name).write_bytes(
+                        sr.png_bytes(np.full((14, 18, 3), 150, np.uint8)))
+            with (tempfile.TemporaryDirectory() as tmp,
+                  patch.object(sr, "installed_engine", return_value=("cugan", "models-se"))):
+                root, stats = Path(tmp), {}
+                job = SimpleNamespace(cfg={"picture_plan": {"source_size": [9, 7]}}, job_dir=root,
+                                      _run=run, _boundary=lambda: None)
+                results = list(sr._real_frames(job, root, iter(frames), root, stats, sr=model,
+                                               scale=2, strength=50, performance="quality", raw_mix=True))
+                self.assertEqual(len(results), 19)
+                self.assertEqual(results[15], results[16])
+                self.assertEqual(results[15], results[18])
+                self.assertEqual(results[17], results[0])
+                self.assertEqual(len(results[0]), 14 * 18 * 3)
+                np.testing.assert_allclose(np.frombuffer(results[16], np.uint8), 120, atol=1)
+                self.assertEqual(stats["weights_sha256"], sr.CUGAN_FILES[sr.CUGAN[model][1]+".bin"])
+
     def test_rife46_preserves_the_unmodified_source_cadence(self):
         info = dict(width=32, height=16, stream={})
         filters = sr.source_filter(info, {"interpolation": "rife46"}, 120)

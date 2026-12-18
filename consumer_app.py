@@ -36,6 +36,7 @@ from consumer_audio import master_audio_plan
 from media_style import classify_video, INTERP_NAMES, RIFE_MODELS, SR_NAMES, STYLE_LABELS
 from consumer_picture import RESOLUTIONS, _delivery_size, make_desktop_job, recommend_picture
 from pipeline import AUDIO_BITRATES_KBPS, MP4_COPY_CODECS, Pipeline, PipelineCancelled, find_tool
+from render_eta import RenderEstimate, duration_label
 from quality import inspect_audio, inspect_media, QualityError
 
 
@@ -132,6 +133,8 @@ class ExportThread(QThread):
     stage_text = pyqtSignal(str)
     plan_text = pyqtSignal(str)
     progress_value = pyqtSignal(int)
+    stage_started = pyqtSignal(int, float)
+    frame_processed = pyqtSignal(int, int, float)
     completed = pyqtSignal(str, object)
     failed = pyqtSignal(str)
 
@@ -139,9 +142,17 @@ class ExportThread(QThread):
         super().__init__(parent)
         self.video, self.audio, self.destination = video, audio, destination
         self.options, self.bitrate = options, bitrate
+        self.started_at = time.monotonic()
+        self.last_notice = -1.
         self.style_analysis = style_analysis
         self.cancel_event = threading.Event()
         self.pipeline = None
+
+    def render_progress(self, completed, total):
+        elapsed = time.monotonic() - self.started_at
+        if elapsed - self.last_notice >= .25 or completed == total:
+            self.frame_processed.emit(completed, total, elapsed)
+            self.last_notice = elapsed
 
     def cancel(self):
         self.cancel_event.set()
@@ -170,7 +181,8 @@ class ExportThread(QThread):
                 plan = cfg["picture_plan"]
                 self.plan_text.emit(plan["detail"] + "。\n" + sound)
                 self.stage_text.emit(f"{Path(video).name}　·　{cfg['width']} × {cfg['height']}　·　{plan['output_fps']} fps")
-                def stage(name, *_):
+                def stage(name, number=1, *_):
+                    self.stage_started.emit(number, time.monotonic() - self.started_at)
                     if "RIFE " in name or "超分" in name:
                         self.stage_text.emit(name.split(" ", 1)[-1])
                     elif plan["method"] == "motion_interpolation" and name.startswith("1/"):
@@ -178,6 +190,7 @@ class ExportThread(QThread):
                     else:
                         self.stage_text.emit(name.split(" ", 1)[-1])
                 self.pipeline = Pipeline(cfg, stage=stage, progress=lambda p: self.progress_value.emit(int(p)))
+                self.pipeline.render_progress = self.render_progress
                 if self.cancel_event.is_set():
                     self.pipeline.cancel()
                 result = Path(self.pipeline.run())
@@ -372,6 +385,7 @@ class SubmissionWindow(QMainWindow):
         self.worker = None
         self.closing = False
         self.started_at = 0
+        self.live_estimate = None
         self.error_text = ""
         self.drag_heading = None
         self.preview_process = None
@@ -829,6 +843,8 @@ class SubmissionWindow(QMainWindow):
         })
         self.interpolation = self.choice("插帧模型", {
             "auto": "自动 · 按片源选择", "rife425": "RIFE 4.25 · 动画 / 快速运动",
+            "rife425_lite": "RIFE 4.25 Lite · 长片 / 低算力",
+            "rife426": "RIFE 4.26 · 运动细节对照",
             "rife46": "RIFE 4.6 · 轻量插帧 / 动画预览",
             "mci": "FFmpeg MCI · 实拍 / 常规运动",
         })
@@ -837,13 +853,17 @@ class SubmissionWindow(QMainWindow):
             "auto": "自动 · 按片源选择", "animesr_v2": "AnimeSR v2 · 二维动画 / 线稿",
             "realesr_animevideo_v3": "AnimeVideo v3 · 番剧 / 快速放大",
             "realesrgan_x4plus_anime": "ESRGAN Anime · 插画 / 动画单帧",
+            "realcugan_se": "Real-CUGAN SE · 动画 / 保留噪点",
+            "realcugan_se_conservative": "CUGAN 保守 · 轻度修复 / 纹理",
             "realesrgan_x4plus": "Real-ESRGAN · 实拍 / 三维",
             "off": "关闭 · 仅缩放，保留原有质感",
         })
         for field in (self.interpolation, self.sr):
             field.setObjectName("model")
         self.sr.setToolTip("AnimeSR v2 利用相邻帧恢复线条。AnimeVideo v3 支持 2、3、4 倍推理。"
-                           "Real-ESRGAN x4plus 的动画版和通用版均为逐帧 4 倍放大。")
+                           "两种 Real-CUGAN 模型固定 2 倍推理。Real-ESRGAN x4plus 的动画版和通用版均为逐帧 4 倍放大。")
+        for key in ("realcugan_se", "realcugan_se_conservative"):
+            self.sr.setItemData(self.sr.findData(key), "固定 2 倍推理，再适配输出尺寸。", Qt.ToolTipRole)
         self.audio_mode = self.choice("音频方式", AUDIO_LABELS)
         self.dimensions = QWidget()
         dims = QHBoxLayout(self.dimensions)
@@ -1516,6 +1536,7 @@ class SubmissionWindow(QMainWindow):
             sound = AUDIO_LABELS[mode]
             if mode in AUDIO_BITRATES_KBPS:
                 sound += " " + self.bitrate.currentText()
+        self.estimate = RenderEstimate(cfg, self.info.get("duration"), self.settings)
         rate = float(Fraction(cfg["target_fps"]))
         return f"{cfg['width']} × {cfg['height']} · {rate:g} fps · 杜比视界 8.4\n{sound}"
 
@@ -1609,12 +1630,18 @@ class SubmissionWindow(QMainWindow):
         if self.review_file:
             self.update_monitor()
         self.detail.setStyleSheet("")
+        self.detail.setToolTip("")
+        self.estimate = None
         try:
             plan = self.export_plan()
             summary = plan.replace("\n", "   ·   ") if self.video_path else self.preset.currentText()
             self.summary.setText("输出     " + summary)
             self.summary.setToolTip(plan)
-            self.detail.setText(plan.split("\n")[-1] if self.video_path else plan)
+            detail = plan.split("\n")[-1] if self.video_path else plan
+            if self.estimate:
+                detail += "   ·   " + self.estimate.preview()
+                self.detail.setToolTip("预估来自本机同类配置的已完成任务。导出期间按实际处理速度更新。")
+            self.detail.setText(detail)
         except ValueError as exc:
             self.problem = str(exc)
             self.summary.setText("请检查导出设置")
@@ -1668,9 +1695,12 @@ class SubmissionWindow(QMainWindow):
 
     def show_elapsed(self):
         if self.worker:
-            seconds = int(time.monotonic() - self.started_at)
-            percent = f"{self.bar.value()}%   ·   " if self.bar.maximum() else ""
-            self.timing.setText(f"{percent}{seconds // 60:02d}:{seconds % 60:02d}")
+            elapsed = time.monotonic() - self.started_at
+            percent = f"{self.bar.value()}%  ·  " if self.bar.maximum() else ""
+            text = f"{percent}已用 {duration_label(int(elapsed))}"
+            if self.live_estimate and not self.worker.cancel_event.is_set():
+                text += "  ·  " + self.live_estimate.remaining(elapsed, self.bar.value())
+            self.timing.setText(text)
 
     def set_input_enabled(self, enabled):
         for field in (self.primary, self.next_video, self.parameters, self.preset, self.suggestion, self.change_folder,
@@ -1761,9 +1791,15 @@ class SubmissionWindow(QMainWindow):
         self.bar.setRange(0, 0)
         self.bar.reset()
         self.bar.show()
-        self.timing.setText("00:00")
         self.timing.show()
-        self.started_at = time.monotonic()
+        self.started_at = job.started_at
+        self.live_estimate = self.estimate
+        if self.live_estimate:
+            self.live_estimate.reset(self.settings)
+            job.stage_started.connect(self.live_estimate.stage, Qt.QueuedConnection)
+            job.frame_processed.connect(self.live_estimate.frame, Qt.QueuedConnection)
+        self.detail.setToolTip("")
+        self.show_elapsed()
         for field in (self.primary, self.next_video, self.folder, self.export_button, self.copy_error):
             field.hide()
         self.stop.setEnabled(True)
@@ -1785,6 +1821,8 @@ class SubmissionWindow(QMainWindow):
 
     def done(self, path, report):
         self.exported = Path(path)
+        if self.live_estimate and not self.worker.cancel_event.is_set():
+            self.live_estimate.record(self.settings, report, time.monotonic() - self.started_at)
         self.model_hint.hide()
         self.show_dock(True)
         audio = self.audio_mode.currentData()
@@ -1817,6 +1855,8 @@ class SubmissionWindow(QMainWindow):
     def thread_done(self):
         job, self.worker = self.worker, None
         self.clock.stop()
+        self.live_estimate = None
+        self.timing.clear()
         self.bar.hide()
         self.timing.hide()
         self.stop.hide()
@@ -1848,6 +1888,7 @@ class SubmissionWindow(QMainWindow):
     def stop_work(self):
         if self.worker:
             self.worker.cancel()
+            self.show_elapsed()
             self.stop.setEnabled(False)
             self.message.setText("正在结束本次导出…")
 

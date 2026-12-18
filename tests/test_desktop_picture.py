@@ -169,7 +169,12 @@ class DesktopPictureTests(unittest.TestCase):
             job = make_desktop_job(probe_video(clip), clip, out, workspace=tmp, resolution="256x144",
                                    fps="60", sr="off", audio_mode="eac3")
             job.update(preset="ultrafast", audio_bitrate_kbps=448)
-            Pipeline(job).run()
+            progress = []
+            pipeline = Pipeline(job)
+            pipeline.render_progress = lambda count, total: progress.append((count, total))
+            pipeline.run()
+            self.assertTrue(progress)
+            self.assertEqual(progress[-1][0], progress[-1][1])
             report = json.loads(Path(str(out) + ".quality.json").read_text("utf-8"))
             media = report["media"]
             self.assertEqual(report["status"], "pass")

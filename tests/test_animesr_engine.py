@@ -65,6 +65,31 @@ class AnimeSRTests(unittest.TestCase):
                 previous_end = end
             self.assertEqual(previous_end, length)
 
+    def test_planar_stream_is_identical_to_png_quantization_without_touching_state(self):
+        frame = np.random.default_rng(42).uniform(-.2, 1.2, (1, 3, 164, 388)).astype(np.float32)
+        frame[0, 1, 0, :3] = [0., .5, 1.]
+        before = frame.copy()
+        result = np.frombuffer(sr._planes(frame, 156, 384), np.uint8).reshape(3, 156, 384)
+        expected = np.rint(np.clip(frame[0, :, :156, :384], 0, 1) * 255).astype(np.uint8)
+        np.testing.assert_array_equal(result[[2, 0, 1]], expected)
+        np.testing.assert_array_equal(frame, before)
+
+    @unittest.skipUnless(importlib.util.find_spec("PyQt5"), "requires Qt")
+    def test_direct_encoder_frames_match_png_for_temporal_model_cuts_and_mixing(self):
+        frames = [sr._png(np.random.default_rng(n).integers(0, 256, (51, 97, 3), np.uint8))
+                  for n in range(5)]
+        with (patch.object(sr, "available", return_value=True), patch.object(sr, "runtime", return_value=True),
+              patch.object(sr, "_session", side_effect=lambda *a: WindowSession())):
+            for amount in (100, 65):
+                expected = sr.upscale(job(), Path("."), iter(frames), None, {3}, {}, strength=amount)
+                actual = sr.upscale(job(), Path("."), iter(frames), None, {3}, {}, strength=amount,
+                                    planar=amount == 100, raw_mix=amount < 100)
+                for png, direct in zip(expected, actual, strict=True):
+                    pixels = np.frombuffer(direct, np.uint8)
+                    if amount == 100:
+                        pixels = pixels.reshape(3, 204, 388)[[2, 0, 1]].transpose(1, 2, 0)
+                    np.testing.assert_array_equal(sr.png_pixels(png, 388, 204), pixels.reshape(204, 388, 3))
+
     def test_running_state_survives_tiling_and_cancellation_propagates(self):
         session = WindowSession()
         shape = (1, 3, 128, 172)

@@ -14,6 +14,7 @@ import tempfile
 import threading
 
 from consumer_picture import cadence_filter
+from media_style import RIFE_MODELS
 
 
 MODEL = "realesrgan-x4plus"
@@ -21,6 +22,19 @@ NCNN_MODELS = {
     "realesrgan_x4plus": MODEL,
     "realesr_animevideo_v3": "realesr-animevideov3",
     "realesrgan_x4plus_anime": "realesrgan-x4plus-anime",
+}
+# Real-CUGAN Windows 20220728. -n 0 preserves noise, -n -1 selects conservative.
+CUGAN = {
+    "realcugan_se": ("0", "models-se/up2x-no-denoise"),
+    "realcugan_se_conservative": ("-1", "models-se/up2x-conservative"),
+}
+CUGAN_FILES = {
+    "realcugan-ncnn-vulkan.exe": "af5a36b124c993c77d0e69e42f640cdc108060874ed060d34ceef66d52c77a9d",
+    "vcomp140.dll": "54fe6b087528b33c2969143d811eb62f1bd49071d37de9db0745fc079764d698",
+    "models-se/up2x-no-denoise.bin": "7f135a712830b16678cb8247b9517308c5f3858fca9b10e1c3ad5ef6e261de0c",
+    "models-se/up2x-conservative.bin": "91c72c136e7ff8556323d4449c5ceeff22d9829bf8463a01137cadb8d59b84a0",
+    "models-se/up2x-no-denoise.param": "91efac7489bf249f092faa3764e3a3d1d31ef290051e39f2afd2138c98ccce30",
+    "models-se/up2x-conservative.param": "91efac7489bf249f092faa3764e3a3d1d31ef290051e39f2afd2138c98ccce30",
 }
 WEIGHTS = {
     "realesr-animevideov3-x2.bin": "548a36f9c3f4ab8da56cd3b13badf23968bee207b396dad14d04b830e5f2ab2d",
@@ -57,6 +71,8 @@ def model_scale(plan, performance="balanced"):
     sr = plan.get("sr_method")
     if sr == "native":
         return 1
+    if sr in CUGAN:
+        return 2
     if sr != "realesr_animevideo_v3" or performance == "quality":
         return 4
     if performance == "speed":
@@ -67,6 +83,10 @@ def model_scale(plan, performance="balanced"):
 
 
 def _weights_name(sr, scale):
+    if sr in CUGAN:
+        if scale != 2:
+            raise InferenceUnavailable("Real-CUGAN SE 仅支持 2 倍推理")
+        return CUGAN[sr][1]
     if sr == "realesr_animevideo_v3" and scale in (2, 3, 4):
         return f"{NCNN_MODELS[sr]}-x{scale}"
     if sr in NCNN_MODELS and scale == 4:
@@ -95,6 +115,17 @@ def available(tools, sr="realesrgan_x4plus", scale=4):
 def installed_engine(tools, sr="realesrgan_x4plus", scale=4, *, _digest=sha256_file):
     tools = Path(tools)
     stem = _weights_name(sr, scale)
+    if sr in CUGAN:
+        root = tools / "realcugan"
+        if os.name != "nt":
+            raise InferenceUnavailable("当前 Real-CUGAN SE 推理程序需要 Windows")
+        try:
+            for name in ("realcugan-ncnn-vulkan.exe", "vcomp140.dll", stem + ".param", stem + ".bin"):
+                if _digest(root / name) != CUGAN_FILES[name]:
+                    raise InferenceUnavailable(f"Real-CUGAN SE 文件校验失败：{name}")
+        except OSError as exc:
+            raise InferenceUnavailable("Real-CUGAN SE 模型文件缺失或无法读取") from exc
+        return root / "realcugan-ncnn-vulkan.exe", root / "models-se"
     binary = tools / ("realesrgan-ncnn-vulkan.exe" if os.name == "nt" else "realesrgan-ncnn-vulkan")
     models = tools / "models"
     try:
@@ -124,7 +155,7 @@ def source_filter(info, plan, rate, *, lock_cuts=False):
     # odd-sized SDR inputs while preserving every luma sample and pixel.
     chroma = "format=yuv444p," if info["width"] % 2 or info["height"] % 2 else ""
     # RIFE needs the untouched source timeline, never FFmpeg's synthetic frames.
-    cadence = ("" if plan.get("interpolation") in ("rife425", "rife46") else
+    cadence = ("" if plan.get("interpolation") in RIFE_MODELS else
                cadence_filter(plan, rate, info["duration"], lock_cuts=lock_cuts))
     return ("setpts=PTS-STARTPTS," + cadence + chroma +
             f"zscale=pin={pri}:tin={trc}:min={matrix}:rin={rng}:p=bt709:t=iec61966-2-1:m=gbr:r=full:npl=100,"
@@ -163,22 +194,38 @@ def _mix(image, source, strength):
     return image
 
 
-def png_bytes(rgb, *, original=None, strength=100):
+def _encode_image(image, raw):
     from PyQt5.QtCore import QBuffer, QIODevice
+    from PyQt5.QtGui import QImage
+
+    if raw:
+        image = image.convertToFormat(QImage.Format_RGB888)
+        packed = image.constBits().asstring(image.byteCount())
+        row = image.width() * 3
+        stride = image.bytesPerLine()
+        if row == stride:
+            return packed
+        # QImage aligns scanlines to 4 bytes. FFmpeg's RGB24 has no padding.
+        return b"".join(packed[i:i + row] for i in range(0, len(packed), stride))
+
+    buf = QBuffer()
+    buf.open(QIODevice.WriteOnly)
+    if not image.save(buf, "PNG", 95):
+        raise InferenceUnavailable("无法编码推理输出帧")
+    return bytes(buf.data())
+
+
+def png_bytes(rgb, *, original=None, strength=100, raw=False):
     from PyQt5.QtGui import QImage
 
     def image_of(pixels):
         height, width = pixels.shape[:2]
         return QImage(pixels.data, width, height, width * 3, QImage.Format_RGB888)
 
-    buf = QBuffer()
-    buf.open(QIODevice.WriteOnly)
     image = image_of(rgb)
     if original is not None:
         image = _mix(image, image_of(original), strength)
-    if not image.save(buf, "PNG", 95):
-        raise InferenceUnavailable("无法编码推理输出帧")
-    return bytes(buf.data())
+    return _encode_image(image, raw)
 
 
 def _frames(stream, size):
@@ -274,12 +321,14 @@ def _codec(cmd, directory, name, job, reading):
                 pass
 
 
-def _real_frames(job, tools, frames, folder, stats, *, sr, scale, strength, performance):
+def _real_frames(job, tools, frames, folder, stats, *, sr, scale, strength, performance, raw_mix=False):
     """Bound the original Real-ESRGAN batch cache to about 512 MiB on disk."""
     from pipeline import PipelineError, PipelineCancelled
     binary, models = installed_engine(tools, sr, scale)
-    model = NCNN_MODELS[sr]
     stem = _weights_name(sr, scale)
+    model = sr if sr in CUGAN else NCNN_MODELS[sr]
+    selector = CUGAN[sr][0] if sr in CUGAN else model
+    weights = CUGAN_FILES if sr in CUGAN else WEIGHTS
     threads = "2:1:2" if performance == "speed" else "1:1:1"
     size = tuple(job.cfg["picture_plan"]["source_size"])
     scaled = tuple(scale * dim for dim in size)
@@ -290,7 +339,7 @@ def _real_frames(job, tools, frames, folder, stats, *, sr, scale, strength, perf
     inputs, outputs = folder / "input", folder / "output"
     inputs.mkdir()
     outputs.mkdir()
-    last_key, last_image = None, folder / "last.png"
+    last_key, last_image = None, None
     inferred = 0
     while True:
         files = {}
@@ -310,32 +359,38 @@ def _real_frames(job, tools, frames, folder, stats, *, sr, scale, strength, perf
             break
         if files:
             try:
-                job._run([binary, "-i", inputs, "-o", outputs, "-m", models, "-n", model,
-                          "-s", str(scale), "-t", "256", "-j", threads, "-f", "png"])
+                job._run([binary, "-i", inputs, "-o", outputs, "-m", models, "-n", selector,
+                          "-s", str(scale), "-t", "128" if sr in CUGAN else "256", "-j", threads, "-f", "png"])
             except PipelineCancelled:
                 raise
             except (OSError, PipelineError) as exc:
                 raise InferenceUnavailable(f"本机 Vulkan 引擎未能完成 {model} {scale} 倍推理") from exc
             for image in files.values():
                 _check_sr_frame(image, scaled)
-                if strength < 100:
-                    from PyQt5.QtGui import QImage
-                    job._boundary()
-                    mixed = _mix(QImage(str(image)), QImage(str(inputs / image.name)), strength)
-                    if not mixed.save(str(image), "PNG", 95):
-                        raise InferenceUnavailable("无法写入超分混合帧")
-                    del mixed
+        # Reuse held drawings across batches. Mixed frames already exist in
+        # memory, so avoid recompressing and rewriting them to the scratch disk.
+        previous_key, data = last_key, last_image
         for key in order:
             job._boundary()
-            yield (last_image if key == last_key else files[key]).read_bytes()
-        if order[-1] != last_key:
-            shutil.copyfile(files[order[-1]], last_image)
-            last_key = order[-1]
+            if key == last_key:
+                data = last_image
+            elif key != previous_key:
+                image = files[key]
+                if strength < 100:
+                    from PyQt5.QtGui import QImage
+                    mixed = _mix(QImage(str(image)), QImage(str(inputs / image.name)), strength)
+                    data = _encode_image(mixed, raw_mix)
+                    del mixed
+                else:
+                    data = image.read_bytes()
+            previous_key = key
+            yield data
+        last_key, last_image = previous_key, data
         inferred += len(files)
         for path in (*inputs.glob("*.png"), *outputs.glob("*.png")):
             path.unlink()
     stats.update(model=model, inferred_frames=inferred, threads=threads,
-                 weights_sha256=WEIGHTS[stem + ".bin"], param_sha256=WEIGHTS[stem + ".param"])
+                 weights_sha256=weights[stem + ".bin"], param_sha256=weights[stem + ".param"])
 
 
 def render(job, ffmpeg, tools, encoder_options, *, strength=100, performance="balanced"):
@@ -347,7 +402,7 @@ def render(job, ffmpeg, tools, encoder_options, *, strength=100, performance="ba
     plan = job.cfg["picture_plan"]
     size = tuple(plan["source_size"])
     cuts = getattr(job, "cut_ticks", set())
-    rife = plan.get("interpolation") in ("rife425", "rife46")
+    rife = plan.get("interpolation") in RIFE_MODELS
     sr = plan.get("sr_method", "realesrgan_x4plus")
     if sr == "anime4k_vulkan":  # CLI fallback after Anime4K profile failure
         sr = "realesrgan_x4plus"
@@ -359,12 +414,18 @@ def render(job, ffmpeg, tools, encoder_options, *, strength=100, performance="ba
                source_filter(job.info, plan, job.rate, lock_cuts=bool(cuts)),
                "-fps_mode", "passthrough", "-c:v", "png",
                "-compression_level", "1", "-threads", "1", "-f", "image2pipe", "pipe:1"]
+    planar = use_sr and sr == "animesr_v2" and strength == 100
+    raw_mix = use_sr and strength < 100
+    pixel_format = "gbrp" if planar else "rgb24" if raw_mix else "png"
+    pipe_format = (["-f", "rawvideo", "-pixel_format", pixel_format, "-video_size", f"{scaled[0]}x{scaled[1]}"]
+                   if planar or raw_mix else ["-f", "image2pipe", "-c:v", "png"])
     encoder = [ffmpeg, "-nostdin", "-v", "error", "-xerror", "-y", "-framerate", str(job.rate),
-               "-f", "image2pipe", "-c:v", "png", "-i", "pipe:0", "-map", "0:v:0",
+               *pipe_format, "-i", "pipe:0", "-map", "0:v:0",
                "-vf", job._native_filters(sr_rgb=True), *encoder_options]
     processed = 0
     estimated = max(1, round(job.info["duration"] * job.rate))
-    stats, motion_stats = {}, {}
+    report_frame = getattr(job, "render_progress", None)
+    stats, motion_stats = {"encoder_input": pixel_format}, {}
     with tempfile.TemporaryDirectory(prefix="sr-", dir=job.job_dir) as tmp:
         folder = Path(tmp)
         with _codec(decoder, folder, "视频解码", job, True) as source, _codec(encoder, folder, "视频编码", job, False) as sink:
@@ -374,17 +435,23 @@ def render(job, ffmpeg, tools, encoder_options, *, strength=100, performance="ba
                 frames = interpolate(job, tools, frames, folder, cuts, motion_stats, model=plan["interpolation"])
             if use_sr and sr == "animesr_v2":
                 from animesr_engine import upscale
-                frames = upscale(job, tools, frames, folder, cuts, stats, strength=strength)
+                frames = upscale(job, tools, frames, folder, cuts, stats, strength=strength,
+                                 planar=planar, raw_mix=raw_mix)
             elif use_sr:
                 frames = _real_frames(job, tools, frames, folder, stats, sr=sr, scale=scale,
-                                      strength=strength, performance=performance)
+                                      strength=strength, performance=performance, raw_mix=raw_mix)
             try:
                 for image in frames:
                     job._boundary()
-                    if image[:8] != PNG or struct.unpack(">II", image[16:24]) != scaled:
+                    if planar or raw_mix:
+                        if len(image) != scaled[0] * scaled[1] * 3:
+                            raise InferenceUnavailable("模型输出帧长度不符")
+                    elif image[:8] != PNG or struct.unpack(">II", image[16:24]) != scaled:
                         raise InferenceUnavailable("模型输出帧尺寸不符")
                     sink.write(image)
                     processed += 1
+                    if report_frame:
+                        report_frame(processed, estimated)
                     job.progress(min(68, 5 + 63 * processed / estimated))
             finally:
                 frames.close()

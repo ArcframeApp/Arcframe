@@ -25,13 +25,23 @@ class PortableModels(unittest.TestCase):
                 self.assertIn(digest, base[path])
             else:
                 self.assertEqual(full[path], digest)
+        for name, digest in video_sr.CUGAN_FILES.items():
+            self.assertEqual(full["realcugan/" + name], digest)
         for prefix, files in (
             ("rife425/", rife425_engine.RUNTIME),
             ("rife425/rife-v4.25/", rife425_engine.WEIGHTS["rife425"]),
+            ("rife425/rife-v4.25-lite/", rife425_engine.WEIGHTS["rife425_lite"]),
+            ("rife425/rife-v4.26/", rife425_engine.WEIGHTS["rife426"]),
             ("rife-v4.6/", rife425_engine.WEIGHTS["rife46"]),
         ):
             for name, (_, digest) in files.items():
                 self.assertEqual(full[prefix + name], digest)
+
+    def test_optional_modules_and_notices_are_available_offline(self):
+        for name in ("render_eta.py", "third_party/realcugan/README.md",
+                     "third_party/realcugan/LICENSE.ncnn", "third_party/realcugan/LICENSE.realcugan"):
+            self.assertIn(name, BUILD["APP_FILES"])
+            self.assertTrue((ROOT / name).is_file())
 
     def test_basic_build_rejects_leftover_animation_weights(self):
         with TemporaryDirectory() as tmp:
