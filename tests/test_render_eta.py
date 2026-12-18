@@ -134,3 +134,51 @@ class RenderEstimateTests(unittest.TestCase):
             finally:
                 w.close()
                 app.processEvents()
+
+    @unittest.skipUnless(importlib.util.find_spec("PyQt5"), "requires PyQt5")
+    def test_auto_hint_and_export_reuse_the_probe_when_output_changes(self):
+        import consumer_app as ui
+        from PyQt5.QtCore import QSettings
+        from PyQt5.QtWidgets import QApplication
+        with patch.dict(os.environ, QT_QPA_PLATFORM="offscreen"):
+            app = QApplication.instance() or QApplication([])
+        info = dict(width=960, height=402, fps_fraction="24", duration=9, pix_fmt="yuv420p",
+                    bit_depth=8, stream={"r_frame_rate": "24"})
+        analysis = dict(style="animation", motion="gentle", samples=5, votes=5, score=.83)
+        models = dict(realcugan_se_conservative=True, rife46=True, rife425=True,
+                      animesr_v2=True)
+        with (TemporaryDirectory() as tmp, patch.object(ui, "Pipeline") as pipeline,
+              patch.object(ui, "inspect_media", return_value=info), patch.object(ui, "find_tool"),
+              patch.object(ui, "classify_video") as classify, patch("media_style.model_inventory", return_value=models),
+              patch.object(ui, "QSettings", return_value=QSettings(str(Path(tmp) / "prefs.ini"), QSettings.IniFormat))):
+            w = ui.SubmissionWindow(tmp)
+            try:
+                w.info = dict(info, style_analysis=analysis)
+                w.video_path = w.prepared_video = str(Path(tmp) / "source.mp4")
+                w.audio_mode.setCurrentIndex(w.audio_mode.findData("none"))
+                w.resolution.setCurrentIndex(w.resolution.findData("1080p"))
+                self.assertIn("CUGAN 保守", w.sr.currentText())
+                self.assertIn("变化较小", w.model_hint.text())
+                self.assertIn("两倍内保留笔触", w.model_hint.toolTip())
+                self.assertIn("4.6", w.interpolation.currentText())
+                w.resolution.setCurrentIndex(w.resolution.findData("8k"))
+                self.assertIn("AnimeSR", w.sr.currentText())
+                self.assertNotIn("CUGAN", w.model_hint.toolTip())
+                self.assertEqual(w.sr.currentData(), "auto")
+                w.performance_buttons["quality"].click()
+                self.assertIn("4.25", w.interpolation.currentText())
+                w.resolution.setCurrentIndex(w.resolution.findData("1080p"))
+                result = Path(tmp) / "result.mp4"
+                result.touch()
+                Path(str(result) + ".quality.json").write_text(
+                    json.dumps({"export": {"decode_verified": True}}), encoding="utf8")
+                pipeline.return_value.run.return_value = result
+                w.start_export()
+                self.assertTrue(w.worker.wait(5000))
+                app.processEvents()
+                plan = pipeline.call_args.args[0]["picture_plan"]
+                self.assertEqual((plan["sr_method"], plan["interpolation"]), ("realcugan_se_conservative", "rife425"))
+                self.assertEqual(plan["style_analysis"], analysis)
+                classify.assert_not_called()
+            finally:
+                w.close()

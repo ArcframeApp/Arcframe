@@ -29,19 +29,54 @@ def consensus(predictions):
     style = ("animation", "cg", "live")[winner]
     if float(mean[winner]) < .72 or votes < len(scores) * .75:
         style = "unknown"
-    return {"style": style, "score": round(float(mean[winner]), 4), "votes": votes,
-            "samples": len(scores), "classifier": "deepghs/mobilenetv3_v1.5_dist"}
+    result = {"style": style, "score": round(float(mean[winner]), 4), "votes": votes,
+              "samples": len(scores), "classifier": "deepghs/mobilenetv3_v1.5_dist"}
+    # Retain the original five-way evidence without weakening the style gate.
+    labels = p.argmax(axis=1)
+    if style == "animation":
+        for key, column in (("comic", 2), ("illustration", 3)):
+            if p[:, column].mean() >= .72 and (labels == column).mean() >= .75:
+                result["artwork"] = key
+    elif style == "unknown":
+        # A 2D/CG split can still support motion interpolation, but does not
+        # justify imposing an animation restoration model on every frame.
+        graphics = scores[:, 0] + scores[:, 1]
+        if (graphics.mean() >= .90 and (graphics >= .80).mean() >= .75
+                and {0, 1}.issubset(scores.argmax(1))):
+            result["mixed_graphics"] = True
+    return result
 
 
-def _motion_counts(frames):
-    """Compare adjacent frames within one burst, never across sparse seeks."""
+MOTION_LABELS = {"held": "静帧较多", "gentle": "变化较小", "active": "连续运动", "rapid": "变化较大"}
+
+
+def _motion_counts(frames, changes=None):
+    """Sample frame differences inside a burst. Ignore large jumps and flat frames."""
     import numpy as np
     if len(frames) < 2:
         return 0, 0
-    # Aim for repeated drawings / near-stills, not an estimate of optical flow.
     pixels = frames[:, ::4, ::4, :].astype(np.int16)
     difference = np.abs(np.diff(pixels, axis=0)).mean(axis=(1, 2, 3))
-    return int((difference < 1.0).sum()), int((difference < 35).sum())
+    valid = difference < 35
+    if changes is not None:
+        # Channel differences alone can give a solid colour a high global std.
+        textured = pixels.std(axis=(1, 2)).max(axis=1) >= 6
+        valid &= textured[:-1] & textured[1:]
+        changes.extend(difference[valid].tolist())
+    return int(((difference < 1) & valid).sum()), int(valid.sum())
+
+
+def _motion_profile(changes, groups):
+    """Describe typical changes, not optical-flow speed. One scene cannot decide."""
+    from statistics import median
+    if groups < 2 or len(changes) < 6:
+        return {}
+    value = median(changes)
+    if sum(x < 1 for x in changes) * 2 >= len(changes):
+        level = "held"
+    else:
+        level = "gentle" if value < 3 else "rapid" if value >= 8 else "active"
+    return {"motion": level, "median_change": round(value, 2), "motion_groups": groups}
 
 
 def classify_video(video, info, ffmpeg, cancel, model=None):
@@ -68,7 +103,8 @@ def classify_video(video, info, ffmpeg, cancel, model=None):
         total = max(1, int(info.get("total_frames") or round(duration * float(info.get("fps") or 24))))
         count = min(5, total)
         burst = min(6, total // count)
-        still = pairs = 0
+        still = pairs = groups = 0
+        changes = []
         # Decode the same five regions for both checks. Only one image per
         # region is classified. The others reveal held frames within each shot.
         filters = "scale=384:384:flags=bicubic"
@@ -105,15 +141,17 @@ def classify_video(video, info, ffmpeg, cancel, model=None):
             frames = np.frombuffer(data, np.uint8).reshape(-1, 384, 384, 3)
             for i in range(0, len(frames), burst):
                 group = frames[i:i + burst]
-                held, valid = _motion_counts(group)
+                rgb = group[len(group) // 2] if short else group[0]
+                if rgb[::4, ::4].std(axis=(0, 1)).max() < 6:
+                    continue
+                held, valid = _motion_counts(group, changes)
+                groups += int(valid > 0)
                 still += held
                 pairs += valid
-                rgb = group[len(group) // 2] if short else group[0]
-                if rgb.std() < 6:
-                    continue
                 array = rgb.transpose(2, 0, 1)[None].astype(np.float32) / 127.5 - 1
                 predictions.append(session.run(["output"], {"input": array})[0][0])
-        return dict(consensus(predictions), still_pairs=still, compared_pairs=pairs)
+        return dict(consensus(predictions), still_pairs=still, compared_pairs=pairs,
+                    **_motion_profile(changes, groups))
     except Exception as exc:
         # Classification is optional on portable installations without ORT.
         return dict(unknown, reason=f"风格识别不可用（{type(exc).__name__}）")
@@ -132,10 +170,57 @@ def model_inventory(tools=None):
     from video_sr import CUGAN, available as has_ncnn
     tools = Path(tools or Path(__file__).resolve().parent / "tools")
     return {"animesr_v2": has_animesr(tools),
+            "realesrgan_x4plus": has_ncnn(tools, "realesrgan_x4plus", 4),
             "realesr_animevideo_v3": all(has_ncnn(tools, "realesr_animevideo_v3", n) for n in (2, 3, 4)),
             "realesrgan_x4plus_anime": has_ncnn(tools, "realesrgan_x4plus_anime"),
             **{model: has_ncnn(tools, model, 2) for model in CUGAN},
             **{model: has_rife(tools, model=model) for model in RIFE_MODELS}}
+
+
+def _animation_order(plan, analysis, performance):
+    """Match the model to the active picture, excluding any canvas padding."""
+    level = analysis.get("motion")
+    anime, video, drawing = AUTO_ANIMATION_SR
+    gentle, grain = "realcugan_se_conservative", "realcugan_se"
+    fast = performance == "speed"
+    if level not in MOTION_LABELS:
+        if fast:
+            return (video, anime, drawing), "优先轻量超分"
+        return AUTO_ANIMATION_SR, "沿用动画时序模型"
+
+    # A one-pixel difference is possible after rounding the active size to 4:2:0.
+    def fits(scale):
+        return all(out <= src * scale + 1 for out, src in zip(plan["active_size"], plan["source_size"]))
+
+    if fits(2):
+        return (gentle, grain, video, anime, drawing), "两倍内保留笔触"
+    if fast:
+        return (video, gentle, grain, anime, drawing), "优先轻量超分"
+    if level == "held" and analysis.get("artwork") in ("comic", "illustration"):
+        return (drawing, video, anime, gentle, grain), "静态图稿逐帧放大"
+    if performance == "balanced":
+        if fits(3):
+            return (video, anime, drawing, gentle, grain), "匹配三倍放大"
+        if level == "held":
+            return (video, anime, drawing, gentle, grain), "静帧较多，逐帧放大"
+    return (anime, video, drawing, gentle, grain), "利用相邻帧恢复线条"
+
+
+def _interpolation_order(plan, analysis, performance):
+    from fractions import Fraction
+    level = analysis.get("motion")
+    if level not in MOTION_LABELS:
+        if performance == "speed":
+            return AUTO_RIFE[::-1], "优先轻量插帧"
+        return AUTO_RIFE, "常规运动插帧"
+    if performance == "speed":
+        if level == "rapid" or (level == "active" and
+                                Fraction(plan["output_fps"]) >= 3 * Fraction(plan["source_fps"])):
+            return ("rife425_lite", "rife46", "rife425", "rife426"), "降低补帧负载"
+        return ("rife46", "rife425_lite", "rife425", "rife426"), "优先轻量插帧"
+    if performance == "balanced" and level in ("held", "gentle"):
+        return ("rife46", "rife425", "rife426", "rife425_lite"), "轻量插帧"
+    return ("rife425", "rife426", "rife46", "rife425_lite"), "优先运动细节"
 
 
 def select_models(plan, sr, interpolation, analysis, installed, *, performance="balanced",
@@ -156,33 +241,48 @@ def select_models(plan, sr, interpolation, analysis, installed, *, performance="
     can_upscale = plan["sr_method"] == "realesrgan_x4plus"
     if strength and sr in ANIMATION_SR and not can_upscale:
         raise ValueError(f"{SR_NAMES[sr]} 需要适合放大的 8-bit SDR 片源，最高支持 1080p。")
-    reasons = []
-    fast = performance == "speed"
+    notes, reasons = [], {}
 
-    def prefer(order, fallback, names):
+    def prefer(kind, recommendation, fallback, names):
+        order, reason = recommendation
         chosen = next((key for key in order if installed.get(key)), fallback)
-        if chosen != order[0]:
-            reasons.append(f"{names[order[0]]} 未安装，使用 {names[chosen]}")
+        if chosen == order[0]:
+            reasons[kind] = reason
+        else:
+            notes.append(f"{names[order[0]]} 不可用，使用 {names[chosen]}")
         return chosen
 
     if can_upscale and sr in ANIMATION_SR:
         plan["sr_method"] = sr
-    elif can_upscale and sr == "auto" and style == "animation":
-        order = ("realesr_animevideo_v3", "animesr_v2", "realesrgan_x4plus_anime") if fast else AUTO_ANIMATION_SR
-        plan["sr_method"] = prefer(order, "realesrgan_x4plus", SR_NAMES)
+    elif can_upscale and sr == "auto":
+        if style == "animation":
+            order = _animation_order(plan, analysis, performance)
+            plan["sr_method"] = prefer("sr", order, "realesrgan_x4plus", SR_NAMES)
+        else:
+            reasons["sr"] = "使用通用超分"
     interp = "none"
     if motion:
         if interpolation != "auto":
             interp = interpolation
-        elif style in ("animation", "cg"):
-            interp = prefer(AUTO_RIFE[::-1] if fast else AUTO_RIFE, "mci", INTERP_NAMES)
+        elif style in ("animation", "cg") or (style == "unknown" and analysis.get("mixed_graphics")):
+            order = _interpolation_order(plan, analysis, performance)
+            interp = prefer("interpolation", order, "mci", INTERP_NAMES)
         else:
             interp = "mci"
+            reasons["interpolation"] = "常规运动补偿"
+    # The standalone SR path already supports a native fallback. A combined
+    # RIFE+SR render cannot restart safely if the general SR weights are absent.
+    if (sr == "auto" and interp in RIFE_MODELS and plan["sr_method"] == "realesrgan_x4plus"
+            and installed.get("realesrgan_x4plus") is False):
+        can_upscale = False
+        plan.update(sr_method="native", sr_detail="使用高精度缩放")
+        reasons.pop("sr", None)
+        notes.append("通用超分不可用，保留插帧并使用高精度缩放")
     pan = (interp in RIFE_MODELS and style == "animation"
            and Fraction(plan["output_fps"]) >= 3 * Fraction(plan["source_fps"])
            and plan["source_size"][0] * plan["source_size"][1] <= 1920 * 1080)
     plan.update(interpolation=interp, interpolation_preference=interpolation, sr_preference=sr,
-                style_analysis=analysis, model_notes=reasons, performance=performance,
+                style_analysis=analysis, model_notes=notes, auto_reasons=reasons, performance=performance,
                 sr_strength=strength if can_upscale else 0, pan_strength=pan_strength if pan else 0,
                 pan_available=pan)
     if can_upscale:
