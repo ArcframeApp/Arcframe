@@ -432,12 +432,41 @@ class ConsumerInteractionTests(unittest.TestCase):
         subprocess.run([shutil.which("ffmpeg"), "-v", "error", "-i", str(cls.folder / "配乐.wav"),
                         "-c:a", "aac", str(cls.folder / "配乐.m4a")], check=True, timeout=30)
 
+    def test_overview_limits_and_reaps_cancelled_decoder(self):
+        from edit_timeline import MediaOverview
+
+        worker = MediaOverview("", {})
+        args = ["-f", "lavfi", "-i", "anullsrc=r=8000:cl=mono", "-t", "0.1", "-f", "s16le", "-"]
+        self.assertEqual(worker._decode(args, 5, 1600), bytes(1600))
+        self.assertEqual(worker._decode(args, 5, 1599), b"")
+
+        # Cancel immediately after launch, as when dropping a replacement clip.
+        popen = subprocess.Popen
+        children = []
+
+        def launch(*args, **kwargs):
+            child = popen(*args, **kwargs)
+            children.append(child)
+            worker.cancel()
+            return child
+
+        with patch("edit_timeline.subprocess.Popen", side_effect=launch):
+            self.assertEqual(worker._decode(args, 5, 1600), b"")
+            self.assertEqual(worker._decode(args, 5, 1600), b"")
+        self.assertEqual(len(children), 1)
+        self.assertIsNotNone(children[0].returncode)
+
     def test_startup_import_busy_and_result(self):
         for case in ("picker", "drop_pair", "audio_first", "native", "cancel_retry", "custom"):
             with self.subTest(case=case):
-                completed = subprocess.run([sys.executable, __file__, case, str(self.folder)], cwd=ROOT,
-                                           env=dict(os.environ, QT_QPA_PLATFORM="offscreen", PYTHONUTF8="1"),
-                                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=40)
+                try:
+                    completed = subprocess.run(
+                        [sys.executable, __file__, case, str(self.folder)], cwd=ROOT,
+                        env=dict(os.environ, QT_QPA_PLATFORM="offscreen", PYTHONUTF8="1"),
+                        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=40)
+                except subprocess.TimeoutExpired as exc:
+                    trace = (exc.stderr or b"").decode("utf-8", errors="replace")
+                    self.fail(f"{case} exceeded 40 seconds\n{trace[-6000:]}")
                 self.assertEqual(completed.returncode, 0, completed.stderr[-3000:])
 
     def test_remember_explicit_folder_and_respect_launch_override(self):
@@ -470,4 +499,8 @@ class ConsumerInteractionTests(unittest.TestCase):
 
 
 if __name__ == "__main__" and len(sys.argv) == 3:
+    import faulthandler
+
+    # Preserve all thread stacks before the parent enforces the 40 s limit.
+    faulthandler.dump_traceback_later(25)
     sys.exit(exercise(sys.argv[1], Path(sys.argv[2])))

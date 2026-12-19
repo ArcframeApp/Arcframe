@@ -2,7 +2,7 @@
 
 Arcframe is a Windows desktop app for video upscaling, motion interpolation and Dolby Vision export up to 8K at 120 fps. Each MP4 comes with a report covering decoded frame rate, cuts, Dolby Vision metadata and audio.
 
-**[Download for Windows x64](https://github.com/ArcframeApp/Arcframe/releases/latest/download/Arcframe-Windows-x64.zip)** · [SHA-256](https://github.com/ArcframeApp/Arcframe/releases/latest/download/Arcframe-Windows-x64.zip.sha256) · [Release v4.0.0](https://github.com/ArcframeApp/Arcframe/releases/tag/v4.0.0) · [中文](README.md)
+**[Download for Windows x64](https://github.com/ArcframeApp/Arcframe/releases/latest/download/Arcframe-Windows-x64.zip)** · [SHA-256](https://github.com/ArcframeApp/Arcframe/releases/latest/download/Arcframe-Windows-x64.zip.sha256) · [Release v4.0.1](https://github.com/ArcframeApp/Arcframe/releases/tag/v4.0.1) · [中文](README.md)
 
 Extract the entire `Arcframe-Windows-x64.zip` archive and open `弧光\弧光.exe`. The Windows package includes Python, FFmpeg and the video enhancement models. Update your graphics driver to use GPU acceleration.
 

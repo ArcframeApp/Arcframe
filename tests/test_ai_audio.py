@@ -45,6 +45,28 @@ class AudioAdmissionTests(unittest.TestCase):
                              {"applied": False, "detail": reason})
         self.assertEqual(ai_audio.ai_skip_reason({"action": "copy", "channels": 2}), "")
 
+    @unittest.skipUnless(FFMPEG, "FFmpeg required")
+    def test_rnnoise_only_receives_complete_10ms_frames(self):
+        # Check the actual filter input, even on runners without the model.
+        # A short final frame can crash arnndn intermittently at EOF.
+        analysis = {"applied": True, "model_sha256": ai_audio.MODEL_SHA256}
+        for rate, samples, delay in ((44100, 44681, 71), (48000, 48000, 0), (48000, 48001, 0)):
+            with self.subTest(rate=rate, samples=samples):
+                args = ai_audio.ai_encode_args({"sample_rate": rate}, analysis, samples / rate, delay / rate)
+                chain = args[args.index("-af") + 1]
+                before, denoiser, _ = chain.partition(",arnndn=")
+                self.assertTrue(denoiser)
+                # Request blocks like arnndn without padding a short last read in the test.
+                inspect = before + ",asetnsamples=n=480:p=0,ashowinfo"
+                log = run([FFMPEG, "-nostdin", "-hide_banner", "-nostats", "-v", "info", "-f", "lavfi",
+                           "-i", f"anullsrc=r={rate}:cl=stereo:d=2", "-af", inspect,
+                           "-f", "null", "-"])
+                sizes = [int(line.split("nb_samples:")[1].split()[0]) for line in log.splitlines()
+                         if "ashowinfo" in line and "nb_samples:" in line]
+                # Round up to 10 ms, then include the two existing flush frames.
+                frames = (samples * 100 + rate - 1) // rate + 2
+                self.assertEqual(sizes, [480] * frames)
+
     def test_reject_replaced_model_before_invoking_ffmpeg(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "model.rnnn"
