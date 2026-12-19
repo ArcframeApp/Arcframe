@@ -34,7 +34,7 @@ def main(bundle, source, result):
     result.mkdir(parents=True, exist_ok=False)
     app = bundle / "app"
     # Check text after normalizing checkout line endings on Windows.
-    for filename in ("cli.py", "consumer_app.py", "glass_ui.py", "consumer_picture.py", "pipeline.py",
+    for filename in ("cli.py", "consumer_app.py", "glass_ui.py", "consumer_picture.py", "pipeline.py", "ai_audio.py",
                      "app_identity.py", "assets/app.svg", "preview_player.py", "edit_timeline.py",
                      "studio_controls.py", "media_style.py", "video_sr.py", "rife425_engine.py", "animesr_engine.py",
                      "render_eta.py", "animesr_device.py", "third_party/onnx/README.md"):

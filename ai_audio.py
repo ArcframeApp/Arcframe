@@ -84,7 +84,10 @@ def ai_encode_args(plan, analysis, duration, audio_offset=0):
     # frame of algorithmic delay for both wet and dry. Feed the trailing
     # block, compensate that delay, then restore the source sample grid.
     chain = [_timeline(plan, duration, audio_offset), "aresample=48000", "apad=pad_len=960",
-             f"arnndn=m=model.rnnn:mix={WET_MIX}", "atrim=start_sample=480",
+             # The 960 flush samples preserve any partial frame left by
+             # resampling. Pad it before arnndn processes a full block at EOF.
+             "asetnsamples=n=480:p=1", f"arnndn=m=model.rnnn:mix={WET_MIX}",
+             "atrim=start_sample=480",
              "asetpts=PTS-STARTPTS", f"aresample={rate}",
              "alimiter=limit=0.97:level=0:latency=1", f"atrim=end_sample={samples}"]
     return ["-af", ",".join(chain), "-c:a", "alac", "-sample_fmt", "s16p",
