@@ -1,10 +1,11 @@
 """Read-only media previews. Timeline positions never define export ranges or cut guards."""
 import math
+import subprocess
 import threading
 import time
 
 import numpy as np
-from PyQt5.QtCore import QPointF, QProcess, QRectF, Qt, QThread, pyqtSignal
+from PyQt5.QtCore import QPointF, QRectF, Qt, QThread, pyqtSignal
 from PyQt5.QtGui import QColor, QFont, QImage, QPainter, QPainterPath, QPolygonF
 from PyQt5.QtWidgets import QWidget
 
@@ -27,22 +28,30 @@ class MediaOverview(QThread):
     def _decode(self, args, timeout, limit):
         if self._cancel.is_set():
             return b""
-        # Create and reap the process in the worker thread, including on Windows.
-        process = QProcess()
-        process.setStandardErrorFile(QProcess.nullDevice())
+        # QProcess.start holds the GIL and can stall both Qt threads when a
+        # replacement clip starts decoding at the same time as its thumbnails.
+        command = [str(find_tool("ffmpeg")), "-nostdin", "-v", "error",
+                   "-threads", "2", "-filter_threads", "1", *args]
         deadline = time.monotonic() + timeout
-        process.start(str(find_tool("ffmpeg")), [
-            "-nostdin", "-v", "error", "-threads", "2", "-filter_threads", "1", *args])
-        while process.state() != QProcess.NotRunning:
-            if (self._cancel.is_set() or time.monotonic() >= deadline
-                    or process.bytesAvailable() > limit):
-                process.kill()
-                process.waitForFinished(1000)
-                return b""
-            process.waitForFinished(60)
-        if process.exitCode() or process.bytesAvailable() > limit:
+        with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL,
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as proc:
+            while not self._cancel.is_set():
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                try:
+                    data, _ = proc.communicate(timeout=min(.06, remaining))
+                except subprocess.TimeoutExpired as exc:
+                    if exc.output and len(exc.output) > limit:
+                        break
+                    continue
+                if self._cancel.is_set() or proc.returncode or len(data) > limit:
+                    return b""
+                return data
+            proc.kill()
+            proc.communicate()
             return b""
-        return bytes(process.readAllStandardOutput())
 
     def _wave(self, duration):
         if duration > 1800 or (not self.audio_path and not self.info.get("audio_streams", True)):

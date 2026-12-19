@@ -76,7 +76,7 @@ jobs:
                       return False
           try:
               with ThreadPoolExecutor(3) as pool:
-                  result=list(pool.map(trial,range(42)))
+                  result=list(pool.map(trial,range(84)))
               print('Completed:',sum(result),'of',len(result))
               assert all(result)
           finally: C.doClassCleanups()
