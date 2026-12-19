@@ -2,7 +2,7 @@
 
 弧光是一款 Windows 视频增强工具。导入视频，预览镜头，在同一窗口选择插帧、超分和音频参数，最高可导出 8K 120 帧 MP4。成片旁的质量报告记录实测帧率、切镜、杜比视界和音轨。
 
-**[下载 Windows x64 便携版](https://github.com/a13718434469/Arcframe/releases/latest/download/Arcframe-Windows-x64.zip)** · [SHA-256](https://github.com/a13718434469/Arcframe/releases/latest/download/Arcframe-Windows-x64.zip.sha256) · [v4.0.0 发布说明](https://github.com/a13718434469/Arcframe/releases/tag/v4.0.0) · [English](README.en.md)
+**[下载 Windows x64 便携版](https://github.com/ArcframeApp/Arcframe/releases/latest/download/Arcframe-Windows-x64.zip)** · [SHA-256](https://github.com/ArcframeApp/Arcframe/releases/latest/download/Arcframe-Windows-x64.zip.sha256) · [v4.0.0 发布说明](https://github.com/ArcframeApp/Arcframe/releases/tag/v4.0.0) · [English](README.en.md)
 
 完整解压 `Arcframe-Windows-x64.zip`，双击 `弧光\弧光.exe` 即可启动。便携版已包含 Python 运行环境、FFmpeg 和视频增强模型。使用 GPU 加速时，请先更新显卡驱动。
 
@@ -116,11 +116,11 @@
 
 ![同一时刻的原片和成片，慢放观察硬切前后的画面](docs/comparison/big-buck-bunny.gif)
 
-[下载原片](https://github.com/a13718434469/Arcframe/releases/download/v3.3.0/big-buck-bunny-source.mp4) · [下载 8K120 成片](https://github.com/a13718434469/Arcframe/releases/download/v3.3.0/big-buck-bunny-8k120.mp4) · [逐帧核验及复现方法](docs/comparison/README.md)
+[下载原片](https://github.com/ArcframeApp/Arcframe/releases/download/v3.3.0/big-buck-bunny-source.mp4) · [下载 8K120 成片](https://github.com/ArcframeApp/Arcframe/releases/download/v3.3.0/big-buck-bunny-8k120.mp4) · [逐帧核验及复现方法](docs/comparison/README.md)
 
 原片第 24 帧与成片第 120 帧同在 1.000 秒切镜。成片有 300 帧 Dolby Vision 8.4 亮度元数据，保留影片原始 AAC 音轨。对比动画 © 2008 Blender Foundation，节选、超分与色调映射由本项目完成。[素材授权与署名](docs/comparison/NOTICE.md)
 
-**细线、遮挡和连续切镜**另有一段带 120 Hz 运动真值的测试片，可查看误差最大的插值帧，并对照两台机器的实测耗时、显存和临时空间。[运动测试与硬件实测](docs/comparison-lab/README.md) · [测试原片](https://github.com/a13718434469/Arcframe/releases/download/v3.3.0/motion-lab-source.mp4) · [8K120 输出](https://github.com/a13718434469/Arcframe/releases/download/v3.3.0/motion-lab-8k120.mp4)
+**细线、遮挡和连续切镜**另有一段带 120 Hz 运动真值的测试片，可查看误差最大的插值帧，并对照两台机器的实测耗时、显存和临时空间。[运动测试与硬件实测](docs/comparison-lab/README.md) · [测试原片](https://github.com/ArcframeApp/Arcframe/releases/download/v3.3.0/motion-lab-source.mp4) · [8K120 输出](https://github.com/ArcframeApp/Arcframe/releases/download/v3.3.0/motion-lab-8k120.mp4)
 
 ## 开始制作
 
@@ -222,7 +222,7 @@ python cli.py --master-8k120 -i assets/preview-24fps.mp4 --plan
 自动安装脚本支持 Windows 10 / 11、**64 位 Python 3.10+**。原片保留 / 转码不需要 AI GPU。RIFE 和 Real-ESRGAN 使用 Vulkan，需要支持 Vulkan 的 GPU 与正常驱动，不要求 CUDA / PyTorch。
 
 ```powershell
-git clone https://github.com/a13718434469/Arcframe.git
+git clone https://github.com/ArcframeApp/Arcframe.git
 cd Arcframe
 
 # 基础环境、FFmpeg、dovi_tool 与 Python 依赖

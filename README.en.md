@@ -2,7 +2,7 @@
 
 Arcframe is a Windows desktop app for video upscaling, motion interpolation and Dolby Vision export up to 8K at 120 fps. Each MP4 comes with a report covering decoded frame rate, cuts, Dolby Vision metadata and audio.
 
-**[Download for Windows x64](https://github.com/a13718434469/Arcframe/releases/latest/download/Arcframe-Windows-x64.zip)** · [SHA-256](https://github.com/a13718434469/Arcframe/releases/latest/download/Arcframe-Windows-x64.zip.sha256) · [Release v4.0.0](https://github.com/a13718434469/Arcframe/releases/tag/v4.0.0) · [中文](README.md)
+**[Download for Windows x64](https://github.com/ArcframeApp/Arcframe/releases/latest/download/Arcframe-Windows-x64.zip)** · [SHA-256](https://github.com/ArcframeApp/Arcframe/releases/latest/download/Arcframe-Windows-x64.zip.sha256) · [Release v4.0.0](https://github.com/ArcframeApp/Arcframe/releases/tag/v4.0.0) · [中文](README.md)
 
 Extract the entire `Arcframe-Windows-x64.zip` archive and open `弧光\弧光.exe`. The Windows package includes Python, FFmpeg and the video enhancement models. Update your graphics driver to use GPU acceleration.
 
@@ -71,7 +71,7 @@ All presets target Dolby Vision 8.4. For audio that cannot be copied directly to
 
 The 2.5-second excerpt has 60 source frames and 300 output frames. The cut is at 1.000 seconds in both. The output contains Dolby Vision Profile 8.4 video and the original AAC soundtrack. The animated comparison displays the HLG base layer in SDR. Animation © 2008 Blender Foundation, CC BY 3.0. [Attribution](docs/comparison/NOTICE.md)
 
-[Original clip](https://github.com/a13718434469/Arcframe/releases/download/v3.3.0/big-buck-bunny-source.mp4) · [8K120 MP4](https://github.com/a13718434469/Arcframe/releases/download/v3.3.0/big-buck-bunny-8k120.mp4) · [Frame verification](docs/comparison/README.md) · [Motion ground truth and hardware measurements](docs/comparison-lab/README.md)
+[Original clip](https://github.com/ArcframeApp/Arcframe/releases/download/v3.3.0/big-buck-bunny-source.mp4) · [8K120 MP4](https://github.com/ArcframeApp/Arcframe/releases/download/v3.3.0/big-buck-bunny-8k120.mp4) · [Frame verification](docs/comparison/README.md) · [Motion ground truth and hardware measurements](docs/comparison-lab/README.md)
 
 ## Preview your first clip
 
