@@ -2,7 +2,7 @@
 
 弧光是一款 Windows 视频增强工具。导入视频，预览镜头，在同一窗口选择插帧、超分和音频参数，最高可导出 8K 120 帧 MP4。成片旁的质量报告记录实测帧率、切镜、杜比视界和音轨。
 
-**[下载 Windows x64 便携版](https://github.com/ArcframeApp/Arcframe/releases/latest/download/Arcframe-Windows-x64.zip)** · [SHA-256](https://github.com/ArcframeApp/Arcframe/releases/latest/download/Arcframe-Windows-x64.zip.sha256) · [v4.0.0 发布说明](https://github.com/ArcframeApp/Arcframe/releases/tag/v4.0.0) · [English](README.en.md)
+**[下载 Windows x64 便携版](https://github.com/ArcframeApp/Arcframe/releases/latest/download/Arcframe-Windows-x64.zip)** · [SHA-256](https://github.com/ArcframeApp/Arcframe/releases/latest/download/Arcframe-Windows-x64.zip.sha256) · [v4.0.1 发布说明](https://github.com/ArcframeApp/Arcframe/releases/tag/v4.0.1) · [English](README.en.md)
 
 完整解压 `Arcframe-Windows-x64.zip`，双击 `弧光\弧光.exe` 即可启动。便携版已包含 Python 运行环境、FFmpeg 和视频增强模型。使用 GPU 加速时，请先更新显卡驱动。
 
