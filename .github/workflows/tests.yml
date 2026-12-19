@@ -46,6 +46,41 @@ jobs:
           ffprobe -hide_banner -version
       - name: Check Python syntax
         run: python -m compileall -q main.py app_identity.py pipeline.py quality.py dolby_analysis.py hdr_remaster.py hires_audio.py ai_audio.py install_audio_model.py atmos_encoding.py atmos_cloud.py cli.py tests
+      - name: Trace repeated custom desktop imports on Ubuntu 3.10
+        if: runner.os == 'Linux' && matrix.python == '3.10'
+        run: |
+          python -u - <<'PY'
+          from concurrent.futures import ThreadPoolExecutor
+          import subprocess, sys, tempfile, time, shutil
+          from pathlib import Path
+          sys.path.insert(0, 'tests')
+          from test_consumer_app import ConsumerInteractionTests as C
+          C.setUpClass()
+          code = '''import faulthandler,sys,runpy
+          faulthandler.dump_traceback_later(10, repeat=True)
+          sys.argv=sys.argv[1:]
+          runpy.run_path(sys.argv[0],run_name="__main__")'''
+          def trial(i):
+              with tempfile.TemporaryDirectory() as d:
+                  for file in C.folder.iterdir():
+                      if file.is_file(): shutil.copyfile(file, Path(d)/file.name)
+                  start=time.monotonic()
+                  try:
+                      p=subprocess.run([sys.executable,'-c',code,'tests/test_consumer_app.py','custom',d],
+                                       capture_output=True,timeout=40)
+                      print('trial',i,p.returncode,round(time.monotonic()-start,2))
+                      if p.returncode or b'Timeout' in p.stderr: print(p.stderr.decode(errors='replace')[-4800:])
+                      return p.returncode==0
+                  except subprocess.TimeoutExpired as exc:
+                      print('HANG',i, (exc.stderr or b'').decode(errors='replace')[-6200:])
+                      return False
+          try:
+              with ThreadPoolExecutor(3) as pool:
+                  result=list(pool.map(trial,range(42)))
+              print('Completed:',sum(result),'of',len(result))
+              assert all(result)
+          finally: C.doClassCleanups()
+          PY
       - name: Run regression suite
         run: python -m unittest discover -s tests -v
 
