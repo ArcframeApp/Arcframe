@@ -1,12 +1,12 @@
 # 运动压力测试
 
-2 秒的原创测试片包含 48 张 384 × 216 的输入帧。圆弧和细栅横移，圆盘高速穿过前景栅栏，最后三个镜头快速切换。运动方程已公开，可以独立画出任一中间时刻应有的画面。[24 fps 原片](https://github.com/a13718434469/Arcframe/releases/download/v3.3.0/motion-lab-source.mp4) · [8K120 完整成片](https://github.com/a13718434469/Arcframe/releases/download/v3.3.0/motion-lab-8k120.mp4) · [逐帧核验](verification.json)
+2 秒的原创测试片包含 48 张 384 × 216 的输入帧。圆弧和细栅横移，圆盘高速穿过前景栅栏，最后三个镜头快速切换。运动方程已公开，可以独立画出任一中间时刻应有的画面。[24 fps 原片](https://github.com/ArcframeApp/Arcframe/releases/download/v3.3.0/motion-lab-source.mp4) · [8K120 完整成片](https://github.com/ArcframeApp/Arcframe/releases/download/v3.3.0/motion-lab-8k120.mp4) · [逐帧核验](verification.json)
 
 | 素材时间 | 并排播放 | 观察位置 |
 | --- | --- | --- |
-| 0–0.750 秒 | [细线横移](https://github.com/a13718434469/Arcframe/releases/download/v3.3.0/motion-lab-pan-comparison.mp4) | 注意圆弧边缘和密集斜线之间的间距 |
-| 0.750–1.417 秒 | [高速遮挡](https://github.com/a13718434469/Arcframe/releases/download/v3.3.0/motion-lab-occlusion-comparison.mp4) | 注意圆盘从栅栏背后露出时的轮廓 |
-| 1.417–2 秒 | [连续硬切](https://github.com/a13718434469/Arcframe/releases/download/v3.3.0/motion-lab-cuts-comparison.mp4) | 逐帧比较斜条纹换向的时刻 |
+| 0–0.750 秒 | [细线横移](https://github.com/ArcframeApp/Arcframe/releases/download/v3.3.0/motion-lab-pan-comparison.mp4) | 注意圆弧边缘和密集斜线之间的间距 |
+| 0.750–1.417 秒 | [高速遮挡](https://github.com/ArcframeApp/Arcframe/releases/download/v3.3.0/motion-lab-occlusion-comparison.mp4) | 注意圆盘从栅栏背后露出时的轮廓 |
+| 1.417–2 秒 | [连续硬切](https://github.com/ArcframeApp/Arcframe/releases/download/v3.3.0/motion-lab-cuts-comparison.mp4) | 逐帧比较斜条纹换向的时刻 |
 
 每段并排视频以四分之一速度播放，左侧显示原片在该时刻的上一张输入帧，右侧显示同一时刻的成片。网页预览把 HLG 转为 SDR，再以源片宽高展示。完整成片可按 8K 原尺寸查看。导出选择保留源音频，AAC 为无声参考轨。
 
